@@ -750,25 +750,29 @@ impl Engine {
             ));
         }
         let window = Window::new(query.cursor.as_deref(), query.limit, None)?;
-        let mut rows = Vec::new();
-        for function in self.list_functions(query.device.as_deref())? {
-            if !matches(&function.category, query.category.as_ref())
-                || !matches(&function.execution_phase, query.execution_phase.as_ref())
-                || (query.composable_only == Some(true) && !function.composition_supported)
-            {
-                continue;
-            }
-            let readiness = self.row_readiness(&function, function.composition_supported);
-            rows.push((function, readiness));
+        let mut functions = self.unscored_functions(query.device.as_deref())?;
+        functions.retain(|function| {
+            matches(&function.category, query.category.as_ref())
+                && matches(&function.execution_phase, query.execution_phase.as_ref())
+        });
+        // `composable_only` needs the flag on every candidate; otherwise score only the page.
+        let scored_before_page = query.composable_only == Some(true);
+        if scored_before_page {
+            self.mark_composition_supported(&mut functions);
+            functions.retain(|function| function.composition_supported);
         }
-        let (rows, next_cursor) = window.apply(rows);
-        let functions = rows
+        let (mut functions, next_cursor) = window.apply(functions);
+        if !scored_before_page {
+            self.mark_composition_supported(&mut functions);
+        }
+        let functions = functions
             .iter()
-            .map(|(function, readiness)| {
+            .map(|function| {
+                let readiness = self.row_readiness(function, function.composition_supported);
                 let row = FunctionRow {
                     function,
                     script_device: script_device(&function.source, &function.interface),
-                    readiness: *readiness,
+                    readiness,
                 };
                 let mut row = match serde_json::to_value(row) {
                     Ok(serde_json::Value::Object(row)) => row,

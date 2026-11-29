@@ -519,19 +519,15 @@ impl Engine {
     }
 
     pub fn list_functions(&self, device: Option<&str>) -> Result<Vec<Function>> {
+        let mut functions = self.unscored_functions(device)?;
+        self.mark_composition_supported(&mut functions);
+        Ok(functions)
+    }
+
+    /// Sorted Functions for `device` (an unknown device errors) before
+    /// `composition_supported` is resolved, so callers can page before scoring.
+    pub(crate) fn unscored_functions(&self, device: Option<&str>) -> Result<Vec<Function>> {
         let target = device.map(device_target).transpose()?;
-        let mut lookup = HashMap::with_capacity(self.snapshot.functions.len());
-        for function in &self.snapshot.functions {
-            lookup
-                .entry(function_lookup_key(
-                    &function.source,
-                    &function.interface,
-                    &function.name,
-                ))
-                .and_modify(|unique| *unique = None)
-                .or_insert(Some(function));
-        }
-        let mut syntax = grammar::LineSyntaxCache::default();
         let mut functions: Vec<_> = self
             .snapshot
             .functions
@@ -541,26 +537,7 @@ impl Engine {
                     function.source == source && function.interface.eq_ignore_ascii_case(interface)
                 })
             })
-            .map(|function| {
-                let mut function = function.clone();
-                let device = if function.source == "DLL" {
-                    format!("DLL{}", function.interface)
-                } else {
-                    function.interface.clone()
-                };
-                function.composition_supported = device_target(&device)
-                    .ok()
-                    .and_then(|(source, interface)| {
-                        lookup
-                            .get(&function_lookup_key(source, interface, &function.name))
-                            .copied()
-                            .flatten()
-                    })
-                    .filter(|resolved| grammar::profile(resolved).is_some())
-                    .and_then(|resolved| self.linked_schema(resolved, None).ok())
-                    .is_some_and(|schema| syntax.support_issues(&schema).is_empty());
-                function
-            })
+            .cloned()
             .collect();
         if let Some(device) = device
             && functions.is_empty()
@@ -575,6 +552,40 @@ impl Engine {
             ))
         });
         Ok(functions)
+    }
+
+    /// Sets `composition_supported` on every Function, resolving each linked schema once.
+    pub(crate) fn mark_composition_supported(&self, functions: &mut [Function]) {
+        let mut lookup = HashMap::with_capacity(self.snapshot.functions.len());
+        for function in &self.snapshot.functions {
+            lookup
+                .entry(function_lookup_key(
+                    &function.source,
+                    &function.interface,
+                    &function.name,
+                ))
+                .and_modify(|unique| *unique = None)
+                .or_insert(Some(function));
+        }
+        let mut syntax = grammar::LineSyntaxCache::default();
+        for function in functions {
+            let device = if function.source == "DLL" {
+                format!("DLL{}", function.interface)
+            } else {
+                function.interface.clone()
+            };
+            function.composition_supported = device_target(&device)
+                .ok()
+                .and_then(|(source, interface)| {
+                    lookup
+                        .get(&function_lookup_key(source, interface, &function.name))
+                        .copied()
+                        .flatten()
+                })
+                .filter(|resolved| grammar::profile(resolved).is_some())
+                .and_then(|resolved| self.linked_schema(resolved, None).ok())
+                .is_some_and(|schema| syntax.support_issues(&schema).is_empty());
+        }
     }
 }
 
