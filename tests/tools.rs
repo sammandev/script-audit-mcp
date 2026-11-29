@@ -210,7 +210,7 @@ fn lowercase_dll_prefix_resolves_the_dll_source() -> Result<()> {
     assert_eq!(
         engine.resolve_device("dllwifi_test")?,
         DeviceMatch {
-            script_device: "dllwifi_test".into(),
+            script_device: "DLLWIFI_TEST".into(),
             matched_by: MatchedBy::ScriptDevice
         }
     );

@@ -747,12 +747,19 @@ impl McpServer {
                 return operation(Engine::new(Snapshot::default()), &device).and_then(plain);
             };
             let snapshot = load(catalog, &device)?;
-            let exact = snapshot.functions.iter().any(|function| {
-                function.source == source && function.interface.eq_ignore_ascii_case(interface)
-            });
-            let matched = if exact {
+            // The same first-sorted-pair casing `resolve` and `list_devices` report, taken
+            // from the loaded rows so the hit still skips `catalog.interfaces()`.
+            let exact = snapshot
+                .functions
+                .iter()
+                .filter(|function| {
+                    function.source == source && function.interface.eq_ignore_ascii_case(interface)
+                })
+                .map(|function| function.interface.as_str())
+                .min();
+            let matched = if let Some(interface) = exact {
                 DeviceMatch {
-                    script_device: device.clone(),
+                    script_device: crate::devices::canonical_device(&device, source, interface),
                     matched_by: MatchedBy::ScriptDevice,
                 }
             } else {
@@ -1125,6 +1132,13 @@ mod tests {
             vec![
                 Function {
                     source: "BUILT-IN".into(),
+                    interface: "ssh".into(),
+                    name: "OPEN2".into(),
+                    convention: Some(1),
+                    ..Function::default()
+                },
+                Function {
+                    source: "BUILT-IN".into(),
                     interface: "SSH".into(),
                     name: "OPEN".into(),
                     convention: Some(1),
@@ -1203,6 +1217,15 @@ mod tests {
         let exact = exact.structured_content.unwrap_or_default();
         assert_eq!(exact["script_device"], "SSH");
         assert_eq!(exact["matched_by"], "script_device");
+        assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
+
+        for (device, canonical) in [("ssh", "SSH"), ("dllwifi_test", "DLLWIFI_TEST")] {
+            let response = list(device).await?;
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+            let response = response.structured_content.unwrap_or_default();
+            assert_eq!(response["script_device"], canonical);
+            assert_eq!(response["matched_by"], "script_device");
+        }
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
 
         let aliased = list("wifi_test").await?;
