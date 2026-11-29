@@ -104,7 +104,13 @@ pub trait Catalog: Send + Sync {
     }
 
     /// A snapshot holding the rows needed by `Engine::list_functions(Some(device))`.
+    /// May omit Examples.
     fn device_snapshot(&self, _device: &str) -> Result<Snapshot> {
+        self.snapshot()
+    }
+
+    /// Like `device_snapshot`, for operations that also read Examples.
+    fn device_snapshot_with_examples(&self, _device: &str) -> Result<Snapshot> {
         self.snapshot()
     }
 

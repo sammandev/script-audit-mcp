@@ -453,7 +453,7 @@ impl McpServer {
                 self.invoke_device(
                     device,
                     Alias::Accept,
-                    |catalog, _| catalog.snapshot(),
+                    |catalog, device| catalog.device_snapshot_with_examples(device),
                     move |engine, device| {
                         engine.list_examples(&crate::discovery::ExampleQuery {
                             device: Some(device.into()),
@@ -1056,6 +1056,45 @@ mod tests {
             .list_functions(Parameters(ListFunctionsRequest {
                 device: Some("ssh".into()),
                 ..ListFunctionsRequest::default()
+            }))
+            .await?;
+        assert_eq!(filtered.is_error, Some(true));
+        assert_eq!(
+            filtered.structured_content,
+            Some(json!({"error": {
+                "code": "knowledge_error",
+                "message": Error::Knowledge("scoped catalog was loaded".into()).to_string(),
+                "diagnostics": []
+            }})),
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_examples_uses_device_snapshot_with_examples_only_with_a_filter()
+    -> std::result::Result<(), ErrorData> {
+        struct ScopedCatalog;
+
+        impl Catalog for ScopedCatalog {
+            fn snapshot(&self) -> EngineResult<Snapshot> {
+                Ok(Snapshot::default())
+            }
+
+            fn device_snapshot_with_examples(&self, device: &str) -> EngineResult<Snapshot> {
+                assert_eq!(device, "ssh");
+                Err(Error::Knowledge("scoped catalog was loaded".into()))
+            }
+        }
+
+        let server = McpServer::new(Arc::new(ScopedCatalog));
+        let broad = server
+            .list_examples(Parameters(crate::discovery::ExampleQuery::default()))
+            .await?;
+        assert_eq!(broad.structured_content, Some(json!({"examples": []})));
+        let filtered = server
+            .list_examples(Parameters(crate::discovery::ExampleQuery {
+                device: Some("ssh".into()),
+                ..Default::default()
             }))
             .await?;
         assert_eq!(filtered.is_error, Some(true));

@@ -94,17 +94,11 @@ impl Catalog for PostgresCatalog {
     }
 
     fn device_snapshot(&self, device: &str) -> Result<Snapshot> {
-        let (source, interface) = crate::device_target(device)?;
-        if interface.contains('\0') {
-            return Ok(Snapshot::default());
-        }
-        self.read(
-            SnapshotScope::Device {
-                source,
-                interface: interface.to_ascii_uppercase(),
-            },
-            Examples::Skip,
-        )
+        self.read_device(device, Examples::Skip)
+    }
+
+    fn device_snapshot_with_examples(&self, device: &str) -> Result<Snapshot> {
+        self.read_device(device, Examples::Read)
     }
 
     fn function_snapshot(&self, device: &str, name: &str) -> Result<Snapshot> {
@@ -169,6 +163,20 @@ enum SnapshotScope<'a> {
 }
 
 impl PostgresCatalog {
+    fn read_device(&self, device: &str, examples: Examples) -> Result<Snapshot> {
+        let (source, interface) = crate::device_target(device)?;
+        if interface.contains('\0') {
+            return Ok(Snapshot::default());
+        }
+        self.read(
+            SnapshotScope::Device {
+                source,
+                interface: interface.to_ascii_uppercase(),
+            },
+            examples,
+        )
+    }
+
     fn read_function(&self, device: &str, name: &str, examples: Examples) -> Result<Snapshot> {
         let Ok((source, interface)) = crate::device_target(device) else {
             return self.read(SnapshotScope::Full, examples);
@@ -1096,6 +1104,17 @@ mod tests {
                     Err(error) => serde_json::json!(error.code()),
                 };
                 assert_eq!(listed(&scoped), listed(&full), "{device:?}");
+                let scoped = crate::Engine::new(catalog.device_snapshot_with_examples(device)?);
+                let examples = |engine: &crate::Engine| match engine.list_examples(
+                    &crate::discovery::ExampleQuery {
+                        device: Some(device.into()),
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(page) => serde_json::json!(page),
+                    Err(error) => serde_json::json!(error.code()),
+                };
+                assert_eq!(examples(&scoped), examples(&full), "{device:?}");
             }
             let wifi = catalog.device_snapshot("DLLWIFI_TEST")?;
             assert_eq!(wifi.parameter_definitions.len(), 3);
