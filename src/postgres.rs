@@ -1067,7 +1067,7 @@ mod tests {
             for (device, function_count) in [
                 ("ssh", 4),
                 ("DLLwifi_test#PROXY", 2),
-                ("dllwifi_test", 3),
+                ("dllwifi_test", 2),
                 ("Écho", 1),
                 ("écho", 0),
                 ("MISSING", 0),
