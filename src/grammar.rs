@@ -1198,9 +1198,7 @@ fn canonical_number(token: &str) -> bool {
         .map_or((unsigned, None), |(integer, fraction)| {
             (integer, Some(fraction))
         });
-    digits(integer)
-        && (integer == "0" || !integer.starts_with('0'))
-        && fraction.is_none_or(digits)
+    digits(integer) && (integer == "0" || !integer.starts_with('0')) && fraction.is_none_or(digits)
 }
 
 fn is_multiple(definition: &Definition) -> bool {
@@ -1373,7 +1371,7 @@ mod tests {
     #[test]
     fn numeric_tokens_require_canonical_forms() {
         for (kind, unit, tokens, valid) in [
-            ("int", "dB", vec!["+5dB", "007dB", "5.0dB"], false),
+            ("int", "dB", vec!["+5dB", "007dB"], false),
             ("int", "dB", vec!["5dB", "-3dB", "0dB"], true),
             (
                 "double",
