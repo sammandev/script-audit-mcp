@@ -149,10 +149,6 @@ fn unknown_script_devices_suggest_close_script_devices() -> Result<()> {
         unknown(&["DLLWIFI_TEST"])
     );
     assert_eq!(
-        error_candidates(engine.list_functions(Some("dllwifi_test"))),
-        unknown(&["DLLWIFI_TEST"])
-    );
-    assert_eq!(
         error_candidates(engine.list_functions(Some("WIFI"))),
         unknown(&["DLLWIFI_TEST"])
     );
@@ -193,6 +189,35 @@ fn unknown_script_devices_suggest_close_script_devices() -> Result<()> {
         ("unknown_function".to_string(), Vec::new())
     );
     assert_eq!(engine.list_functions(Some("ssh"))?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn lowercase_dll_prefix_resolves_the_dll_source() -> Result<()> {
+    use script_audit_mcp::devices::{DeviceMatch, MatchedBy};
+    let engine = fixture();
+    let schema = engine.get_function("dllwifi_test", "tx_multi_verification", None)?;
+    assert_eq!(schema.function.source, "DLL");
+    assert_eq!(schema.function.name, "TX_MULTI_VERIFICATION");
+    assert_eq!(
+        engine
+            .list_functions(Some("dllwifi_test"))?
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["TX_MULTI_VERIFICATION"]
+    );
+    assert_eq!(
+        engine.resolve_device("dllwifi_test")?,
+        DeviceMatch {
+            script_device: "dllwifi_test".into(),
+            matched_by: MatchedBy::ScriptDevice
+        }
+    );
+    assert_eq!(
+        error_candidates(engine.get_function("dll", "OPEN", None)),
+        ("invalid_input".to_string(), Vec::new())
+    );
     Ok(())
 }
 

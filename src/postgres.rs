@@ -203,39 +203,18 @@ impl PostgresCatalog {
         } else {
             ""
         };
-        // A built-in row starting with "DLL" can re-resolve to a DLL row when
-        // list_functions checks composition support using its stored interface.
-        let canonical_dll = match &scope {
-            SnapshotScope::Device {
-                source: "BUILT-IN",
-                interface,
-            } => interface
-                .strip_prefix("DLL")
-                .filter(|target| !target.is_empty()),
-            _ => None,
-        };
         // `upper` under the "C" collation folds ASCII only, like `eq_ignore_ascii_case`.
-        let (function_filter, params): (&str, Vec<&(dyn ToSql + Sync)>) = match (
-            &scope,
-            canonical_dll.as_ref(),
-        ) {
-            (SnapshotScope::Full, _) => ("", Vec::new()),
-            (SnapshotScope::Device { source, interface }, Some(canonical_dll)) => (
-                r#" WHERE (source = $1 AND upper(interface COLLATE "C") = $2) OR (source = 'DLL' AND upper(interface COLLATE "C") = $3)"#,
-                vec![source, interface, canonical_dll],
-            ),
-            (SnapshotScope::Device { source, interface }, None) => (
+        let (function_filter, params): (&str, Vec<&(dyn ToSql + Sync)>) = match &scope {
+            SnapshotScope::Full => ("", Vec::new()),
+            SnapshotScope::Device { source, interface } => (
                 r#" WHERE source = $1 AND upper(interface COLLATE "C") = $2"#,
                 vec![source, interface],
             ),
-            (
-                SnapshotScope::Function {
-                    source,
-                    interface,
-                    name,
-                },
-                _,
-            ) => (
+            SnapshotScope::Function {
+                source,
+                interface,
+                name,
+            } => (
                 r#" WHERE source = $1 AND upper(interface COLLATE "C") = $2 AND upper(name COLLATE "C") = $3"#,
                 vec![source, interface, name],
             ),
