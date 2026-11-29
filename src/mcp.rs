@@ -563,16 +563,22 @@ impl McpServer {
         &self,
         Parameters(request): Parameters<ValidateLineRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
-        self.invoke_on(
-            |catalog| catalog.snapshot_without_examples(),
-            move |engine| {
-                Ok(crate::autofix::line(
-                    &engine,
-                    &request.line,
-                    request.device_scope.as_deref(),
-                ))
-            },
-        )
+        self.invoke_catalog(move |catalog| {
+            let interfaces = catalog.interfaces()?;
+            let snapshot = match crate::autofix::snapshot_target(&request.line, &interfaces) {
+                Some((device, name)) => {
+                    catalog.function_snapshot_without_examples(&device, &name)?
+                }
+                None => Snapshot::default(),
+            };
+            let engine = Engine::with_interfaces(snapshot, interfaces.clone());
+            plain(crate::autofix::line_with_interfaces(
+                &engine,
+                &request.line,
+                request.device_scope.as_deref(),
+                &interfaces,
+            ))
+        })
         .await
     }
 
