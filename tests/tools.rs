@@ -527,6 +527,22 @@ fn function_rows_filter_page_and_project_deterministically() -> Result<()> {
         ..FunctionQuery::default()
     })?;
     assert_eq!(names(&composable), ["OPEN"]);
+    // composable_only scores before the page: CLOSE sorts first but is unsupported.
+    let composable_page = page(FunctionQuery {
+        composable_only: Some(true),
+        limit: Some(1),
+        ..FunctionQuery::default()
+    })?;
+    assert_eq!(names(&composable_page), ["OPEN"]);
+    assert_eq!(composable_page.next_cursor.as_deref(), Some("fn1.1"));
+    // Filters combine before the page: CLOSE is the first "communication" row.
+    let filtered_page = page(FunctionQuery {
+        category: Some("communication".into()),
+        limit: Some(1),
+        ..FunctionQuery::default()
+    })?;
+    assert_eq!(names(&filtered_page), ["CLOSE"]);
+    assert_eq!(filtered_page.next_cursor.as_deref(), Some("fn1.1"));
 
     let mut cursor = None;
     let mut paged = Vec::new();
