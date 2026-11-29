@@ -149,10 +149,6 @@ fn unknown_script_devices_suggest_close_script_devices() -> Result<()> {
         unknown(&["DLLWIFI_TEST"])
     );
     assert_eq!(
-        error_candidates(engine.list_functions(Some("dllwifi_test"))),
-        unknown(&["DLLWIFI_TEST"])
-    );
-    assert_eq!(
         error_candidates(engine.list_functions(Some("WIFI"))),
         unknown(&["DLLWIFI_TEST"])
     );
@@ -193,6 +189,35 @@ fn unknown_script_devices_suggest_close_script_devices() -> Result<()> {
         ("unknown_function".to_string(), Vec::new())
     );
     assert_eq!(engine.list_functions(Some("ssh"))?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn lowercase_dll_prefix_resolves_the_dll_source() -> Result<()> {
+    use script_audit_mcp::devices::{DeviceMatch, MatchedBy};
+    let engine = fixture();
+    let schema = engine.get_function("dllwifi_test", "tx_multi_verification", None)?;
+    assert_eq!(schema.function.source, "DLL");
+    assert_eq!(schema.function.name, "TX_MULTI_VERIFICATION");
+    assert_eq!(
+        engine
+            .list_functions(Some("dllwifi_test"))?
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["TX_MULTI_VERIFICATION"]
+    );
+    assert_eq!(
+        engine.resolve_device("dllwifi_test")?,
+        DeviceMatch {
+            script_device: "dllwifi_test".into(),
+            matched_by: MatchedBy::ScriptDevice
+        }
+    );
+    assert_eq!(
+        error_candidates(engine.get_function("dll", "OPEN", None)),
+        ("invalid_input".to_string(), Vec::new())
+    );
     Ok(())
 }
 
@@ -9860,6 +9885,17 @@ async fn bundle_catalog_keeps_unaudited_dispatch_suffixes_incomplete() -> Result
             .get_function("DLLWIFI_TEST#UNPROVEN", "TX_MULTI_VERIFICATION", None)
             .is_err()
     );
+    // The lowercase dll prefix strips the suffix the same way: an unaudited
+    // mode degrades the row to `incomplete` instead of failing `invalid_input`.
+    let text = "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"dllwifi_test#UNPROVEN|TX_MULTI_VERIFICATION|ANT=15|NULL|1|QUIT|FAIL\"\n";
+    let report = bundle_report(bundle_arguments(text)).await?;
+    assert_eq!(report["layers"]["catalog"], "incomplete", "{report}");
+    assert_eq!(report["status"], "incomplete", "{report}");
+    assert_eq!(report["execution"][0]["device"], "dllwifi_test#UNPROVEN");
+    let text = "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"dllwifi_test#QUICK|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|QUIT|FAIL\"\n";
+    let report = bundle_report(bundle_arguments(text)).await?;
+    assert_eq!(report["layers"]["catalog"], "valid", "{report}");
+    assert_eq!(report["status"], "valid", "{report}");
     Ok(())
 }
 

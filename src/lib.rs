@@ -634,9 +634,9 @@ pub(crate) fn device_target(device: &str) -> Result<(&str, &str)> {
                 .into(),
         });
     }
-    let (source, target) = match device.strip_prefix("DLL") {
-        Some(interface) => ("DLL", interface),
-        None => ("BUILT-IN", device),
+    let (source, target) = match device.get(..3) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("dll") => ("DLL", &device[3..]),
+        _ => ("BUILT-IN", device),
     };
     let interface = if let Some((interface, mode)) = target.split_once('#') {
         if source != "DLL" || !matches!(mode, "QUICK" | "PROXY") {

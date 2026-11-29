@@ -19,7 +19,10 @@ pub(super) fn validate(
             continue;
         }
         let mut issues = Vec::new();
-        let device = if row.device.starts_with("DLL")
+        let device = if row
+            .device
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("dll"))
             && let Some((device, mode)) = row.device.split_once('#')
         {
             if !matches!(mode, "QUICK" | "PROXY") {
