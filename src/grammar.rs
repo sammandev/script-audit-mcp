@@ -1132,8 +1132,10 @@ fn validate_value(
                 token.strip_suffix(&definition.unit).unwrap_or(token)
             };
             let valid_type = match definition.kind.as_str() {
-                "int" | "list[int]" => numeric.parse::<i64>().is_ok(),
-                "double" => numeric.parse::<f64>().is_ok_and(f64::is_finite),
+                "int" | "list[int]" => canonical_number(numeric) && numeric.parse::<i64>().is_ok(),
+                "double" => {
+                    canonical_number(numeric) && numeric.parse::<f64>().is_ok_and(f64::is_finite)
+                }
                 "string" => true,
                 _ => false,
             };
@@ -1184,6 +1186,19 @@ fn validate_value(
         }
     }
     values.join(",")
+}
+
+fn canonical_number(token: &str) -> bool {
+    fn digits(part: &str) -> bool {
+        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+    }
+    let unsigned = token.strip_prefix('-').unwrap_or(token);
+    let (integer, fraction) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(integer, fraction)| {
+            (integer, Some(fraction))
+        });
+    digits(integer) && (integer == "0" || !integer.starts_with('0')) && fraction.is_none_or(digits)
 }
 
 fn is_multiple(definition: &Definition) -> bool {
@@ -1351,6 +1366,51 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn numeric_tokens_require_canonical_forms() {
+        for (kind, unit, tokens, valid) in [
+            ("int", "dB", vec!["+5dB", "007dB", "5.0dB"], false),
+            ("int", "dB", vec!["5dB", "-3dB", "0dB"], true),
+            (
+                "double",
+                "",
+                vec!["+2.5", "007", "5.", ".5", "5e0", "1e-3"],
+                false,
+            ),
+            ("double", "", vec!["5", "5.0", "-2.25", "0.5"], true),
+        ] {
+            let field = Field {
+                name: "POWER".into(),
+                device_name: "WIFI_TEST".into(),
+                position: Some(1),
+                required: true,
+                definition: Some(Definition {
+                    kind: kind.into(),
+                    cardinality: "SINGLE".into(),
+                    value_pattern: "<power>".into(),
+                    unit: unit.into(),
+                    ..Definition::default()
+                }),
+            };
+            for token in tokens {
+                let mut issues = vec![];
+                validate_value(
+                    &field,
+                    &Value::Single(token.into()),
+                    Encoding::Named,
+                    "params.POWER",
+                    &mut issues,
+                    &FieldSyntax::default(),
+                );
+                assert_eq!(
+                    issues.iter().any(|issue| issue.code == "type_violation"),
+                    !valid,
+                    "{kind} {token}: {issues:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -35,6 +35,8 @@ Only audited profiles can be composed. Other Functions return `unsupported_gramm
 
 A parameter definition is `SINGLE` or `MULTIPLE`. In `compose_line` arguments, pass a string for `SINGLE` and an array of strings for `MULTIPLE`. `MULTIPLE` values are comma-joined inside one field (`ANT=1,2,4,8`). Cardinality never changes the separator between definitions. Defaults are never applied automatically; the link's `required` flag is authoritative.
 
+`int` and `double` values must use canonical decimal spelling: an optional `-`, digits with no leading zero, and for `double` an optional `.` followed by digits. `+5`, `007`, `5.`, `.5` and exponent forms such as `5e0` fail with `type_violation`.
+
 ## References
 
 | Form | Meaning | Line-tool treatment |
