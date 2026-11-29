@@ -425,8 +425,10 @@ impl Engine {
             .examples
             .iter()
             .filter(|example| {
-                if example.function_source != function.source
-                    || example.function_name != function.name
+                if !example
+                    .function_source
+                    .eq_ignore_ascii_case(&function.source)
+                    || !example.function_name.eq_ignore_ascii_case(&function.name)
                 {
                     return false;
                 }

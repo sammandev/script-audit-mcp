@@ -251,6 +251,16 @@ impl PostgresCatalog {
             }
         };
         let linked = scoped("function_source, function_name", "source, name");
+        // Examples tolerate a stored key whose case differs from the Function
+        // row; the in-memory match in `Engine::function_examples` folds case,
+        // so the SQL scope must as well or it drops the row before that check.
+        let linked_examples = if !params.is_empty() {
+            format!(
+                r#" WHERE (upper(function_source COLLATE "C"), upper(function_name COLLATE "C")) IN (SELECT upper(source COLLATE "C"), upper(name COLLATE "C") FROM {prefix}functions{function_filter})"#
+            )
+        } else {
+            String::new()
+        };
         let defined = |links: &str| {
             if !params.is_empty() {
                 format!(" WHERE name IN (SELECT name FROM {prefix}{links}{linked})")
@@ -363,7 +373,7 @@ impl PostgresCatalog {
             rows(
                 &mut transaction,
                 &format!(
-                    "SELECT function_source, device_name, function_name, script, meaning FROM {prefix}examples{linked} ORDER BY id"
+                    "SELECT function_source, device_name, function_name, script, meaning FROM {prefix}examples{linked_examples} ORDER BY id"
                 ),
                 params,
                 |row| {
