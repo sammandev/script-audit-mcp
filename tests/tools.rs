@@ -284,6 +284,7 @@ fn list_devices_reports_each_reachable_script_device_once() -> Result<()> {
     ]);
     let engine = Engine::new(snapshot);
     let devices = engine.list_devices()?;
+    assert_eq!(engine.catalog_info()?.counts.script_devices, devices.len());
     let rows: Vec<_> = devices
         .iter()
         .map(|row| {
