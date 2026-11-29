@@ -128,11 +128,53 @@ pub trait Catalog: Send + Sync {
 
 pub struct Engine {
     snapshot: Snapshot,
+    index: CatalogIndex,
+}
+
+/// Links grouped by function and definitions grouped by name, built once per
+/// snapshot so schema resolution does not rescan the catalog per Function.
+struct CatalogIndex {
+    parameter_links: HashMap<(String, String), Vec<usize>>,
+    criteria_links: HashMap<(String, String), Vec<usize>>,
+    parameter_definitions: HashMap<String, Vec<usize>>,
+    criteria_definitions: HashMap<String, Vec<usize>>,
+}
+
+impl CatalogIndex {
+    fn new(snapshot: &Snapshot) -> Self {
+        let links = |links: &[Link]| {
+            let mut index: HashMap<(String, String), Vec<usize>> = HashMap::new();
+            for (position, link) in links.iter().enumerate() {
+                index
+                    .entry((link.function_source.clone(), link.function_name.clone()))
+                    .or_default()
+                    .push(position);
+            }
+            index
+        };
+        let definitions = |definitions: &[Definition]| {
+            let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+            for (position, definition) in definitions.iter().enumerate() {
+                index
+                    .entry(definition.name.clone())
+                    .or_default()
+                    .push(position);
+            }
+            index
+        };
+        Self {
+            parameter_links: links(&snapshot.parameter_links),
+            criteria_links: links(&snapshot.criteria_links),
+            parameter_definitions: definitions(&snapshot.parameter_definitions),
+            criteria_definitions: definitions(&snapshot.criteria_definitions),
+        }
+    }
 }
 
 impl Engine {
     pub fn new(snapshot: Snapshot) -> Self {
-        Self { snapshot }
+        let index = CatalogIndex::new(&snapshot);
+        Self { snapshot, index }
     }
 
     pub fn compose_line(&self, request: ComposeRequest) -> Result<ComposeResult> {
@@ -409,7 +451,9 @@ impl Engine {
         let scope = resolve_device_scope(function, device_scope)?;
         let parameters = select_fields(
             &self.snapshot.parameter_links,
+            &self.index.parameter_links,
             &self.snapshot.parameter_definitions,
+            &self.index.parameter_definitions,
             function,
             &scope,
         )?;
@@ -427,7 +471,9 @@ impl Engine {
     fn linked_criteria(&self, function: &Function, scope: &str) -> Result<Vec<Field>> {
         select_fields(
             &self.snapshot.criteria_links,
+            &self.index.criteria_links,
             &self.snapshot.criteria_definitions,
+            &self.index.criteria_definitions,
             function,
             scope,
         )
@@ -587,17 +633,19 @@ pub(crate) fn device_target(device: &str) -> Result<(&str, &str)> {
 
 fn select_fields(
     links: &[Link],
+    link_index: &HashMap<(String, String), Vec<usize>>,
     definitions: &[Definition],
+    definition_index: &HashMap<String, Vec<usize>>,
     function: &Function,
     scope: &str,
 ) -> Result<Vec<Field>> {
-    let applicable: Vec<_> = links
-        .iter()
-        .filter(|link| {
-            link.function_source == function.source
-                && link.function_name == function.name
-                && (link.device_name.is_empty() || link.device_name.eq_ignore_ascii_case(scope))
-        })
+    let key = (function.source.clone(), function.name.clone());
+    let applicable: Vec<_> = link_index
+        .get(&key)
+        .into_iter()
+        .flatten()
+        .map(|&position| &links[position])
+        .filter(|link| link.device_name.is_empty() || link.device_name.eq_ignore_ascii_case(scope))
         .collect();
     let mut selected = BTreeMap::new();
     for link in applicable
@@ -620,21 +668,25 @@ fn select_fields(
     }
     let mut fields = Vec::new();
     for link in selected.into_values() {
-        let exact: Vec<_> = definitions
+        let named: Vec<_> = definition_index
+            .get(&link.name)
+            .into_iter()
+            .flatten()
+            .map(|&position| &definitions[position])
+            .collect();
+        let exact: Vec<_> = named
             .iter()
+            .copied()
             .filter(|definition| {
-                definition.name == link.name
-                    && definition
-                        .device_name
-                        .eq_ignore_ascii_case(&link.device_name)
+                definition
+                    .device_name
+                    .eq_ignore_ascii_case(&link.device_name)
             })
             .collect();
         let candidates = if exact.is_empty() {
-            definitions
-                .iter()
-                .filter(|definition| {
-                    definition.name == link.name && definition.device_name.is_empty()
-                })
+            named
+                .into_iter()
+                .filter(|definition| definition.device_name.is_empty())
                 .collect()
         } else {
             exact
