@@ -747,12 +747,16 @@ impl McpServer {
                 return operation(Engine::new(Snapshot::default()), &device).and_then(plain);
             };
             let snapshot = load(catalog, &device)?;
-            let exact = snapshot.functions.iter().any(|function| {
+            let exact = snapshot.functions.iter().find(|function| {
                 function.source == source && function.interface.eq_ignore_ascii_case(interface)
             });
-            let matched = if exact {
+            let matched = if let Some(function) = exact {
                 DeviceMatch {
-                    script_device: device.clone(),
+                    script_device: crate::devices::canonical_device(
+                        &device,
+                        &function.source,
+                        &function.interface,
+                    ),
                     matched_by: MatchedBy::ScriptDevice,
                 }
             } else {
@@ -1203,6 +1207,15 @@ mod tests {
         let exact = exact.structured_content.unwrap_or_default();
         assert_eq!(exact["script_device"], "SSH");
         assert_eq!(exact["matched_by"], "script_device");
+        assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
+
+        for (device, canonical) in [("ssh", "SSH"), ("dllwifi_test", "DLLWIFI_TEST")] {
+            let response = list(device).await?;
+            assert_ne!(response.is_error, Some(true), "{response:?}");
+            let response = response.structured_content.unwrap_or_default();
+            assert_eq!(response["script_device"], canonical);
+            assert_eq!(response["matched_by"], "script_device");
+        }
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
 
         let aliased = list("wifi_test").await?;

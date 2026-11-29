@@ -52,10 +52,13 @@ pub(crate) fn is_known(device: &str, interfaces: &[(String, String)]) -> bool {
 
 /// Resolves a Script device, accepting an Interface name only when it names exactly one Script device.
 pub(crate) fn resolve(device: &str, interfaces: &[(String, String)]) -> Result<DeviceMatch> {
-    device_target(device)?;
-    if is_known(device, interfaces) {
+    let (source, interface) = device_target(device)?;
+    if let Some((source, interface)) = interfaces
+        .iter()
+        .find(|(known, name)| known == source && name.eq_ignore_ascii_case(interface))
+    {
         return Ok(DeviceMatch {
-            script_device: device.to_string(),
+            script_device: canonical_device(device, source, interface),
             matched_by: MatchedBy::ScriptDevice,
         });
     }
@@ -77,6 +80,17 @@ pub(crate) fn resolve(device: &str, interfaces: &[(String, String)]) -> Result<D
             candidates: aliased,
         }),
     }
+}
+
+/// The catalog's `script_device(source, interface)` casing, preserving a `#QUICK`/`#PROXY`
+/// mode suffix (which `device_target` already requires to be canonical).
+pub(crate) fn canonical_device(device: &str, source: &str, interface: &str) -> String {
+    let mut canonical = script_device(source, interface);
+    if let Some((_, mode)) = device.split_once('#') {
+        canonical.push('#');
+        canonical.push_str(mode);
+    }
+    canonical
 }
 
 pub(crate) fn unknown_device(device: &str, interfaces: &[(String, String)]) -> Error {
@@ -128,6 +142,27 @@ pub(crate) fn candidates(device: &str, interfaces: &[(String, String)]) -> Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_reports_canonical_script_device_casing() {
+        let interfaces = vec![
+            ("BUILT-IN".to_string(), "SSH".to_string()),
+            ("DLL".to_string(), "WIFI_TEST".to_string()),
+        ];
+        for (device, canonical) in [("ssh", "SSH"), ("dllwifi_test", "DLLWIFI_TEST")] {
+            let matched = resolve(device, &interfaces).ok();
+            assert_eq!(
+                matched
+                    .as_ref()
+                    .map(|matched| matched.script_device.as_str()),
+                Some(canonical)
+            );
+            assert_eq!(
+                matched.as_ref().map(|matched| matched.matched_by),
+                Some(MatchedBy::ScriptDevice)
+            );
+        }
+    }
 
     #[test]
     fn interfaces_naming_several_script_devices_are_ambiguous() {
