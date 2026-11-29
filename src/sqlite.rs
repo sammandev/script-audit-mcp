@@ -44,6 +44,7 @@ impl SqliteCatalog {
         let Ok((source, interface)) = crate::device_target(device) else {
             return self.read(None, false);
         };
+        let name = name.trim_end_matches(['\r', '\n']);
         if interface.contains('\0') || name.contains('\0') {
             return Ok(Snapshot::default());
         }
