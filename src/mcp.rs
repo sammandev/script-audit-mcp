@@ -747,16 +747,19 @@ impl McpServer {
                 return operation(Engine::new(Snapshot::default()), &device).and_then(plain);
             };
             let snapshot = load(catalog, &device)?;
-            let exact = snapshot.functions.iter().find(|function| {
-                function.source == source && function.interface.eq_ignore_ascii_case(interface)
-            });
-            let matched = if let Some(function) = exact {
+            // The same first-sorted-pair casing `resolve` and `list_devices` report, taken
+            // from the loaded rows so the hit still skips `catalog.interfaces()`.
+            let exact = snapshot
+                .functions
+                .iter()
+                .filter(|function| {
+                    function.source == source && function.interface.eq_ignore_ascii_case(interface)
+                })
+                .map(|function| function.interface.as_str())
+                .min();
+            let matched = if let Some(interface) = exact {
                 DeviceMatch {
-                    script_device: crate::devices::canonical_device(
-                        &device,
-                        &function.source,
-                        &function.interface,
-                    ),
+                    script_device: crate::devices::canonical_device(&device, source, interface),
                     matched_by: MatchedBy::ScriptDevice,
                 }
             } else {
@@ -1127,6 +1130,13 @@ mod tests {
 
         fn functions() -> Vec<Function> {
             vec![
+                Function {
+                    source: "BUILT-IN".into(),
+                    interface: "ssh".into(),
+                    name: "OPEN2".into(),
+                    convention: Some(1),
+                    ..Function::default()
+                },
                 Function {
                     source: "BUILT-IN".into(),
                     interface: "SSH".into(),
