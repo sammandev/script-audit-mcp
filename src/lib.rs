@@ -576,6 +576,11 @@ fn resolve_device_scope(function: &Function, device_scope: Option<&str>) -> Resu
     let scope = device_scope
         .unwrap_or(&function.interface)
         .to_ascii_uppercase();
+    check_device_scope(&scope)?;
+    Ok(scope)
+}
+
+fn check_device_scope(scope: &str) -> Result<()> {
     if scope.is_empty() || scope.trim() != scope || scope.contains(['|', '\r', '\n']) {
         return Err(Error::InvalidInput {
             field: "device_scope".into(),
@@ -584,7 +589,7 @@ fn resolve_device_scope(function: &Function, device_scope: Option<&str>) -> Resu
                     .into(),
         });
     }
-    Ok(scope)
+    Ok(())
 }
 
 fn function_lookup_key<'a>(

@@ -1243,6 +1243,19 @@ fn empty_device_scope_is_invalid_input() -> Result<()> {
                 && error.to_string().contains("invalid device_scope")),
             "scope {scope:?} should fail with invalid_input, got {schema:?}"
         );
+        use script_audit_mcp::discovery::FieldKind;
+        let definitions = engine.get_definition(FieldKind::Parameter, "ANT", Some(scope));
+        assert!(
+            matches!(&definitions, Err(error) if error.code() == "invalid_input"
+                && error.to_string().contains("invalid device_scope")),
+            "get_definition scope {scope:?} should fail with invalid_input, got {definitions:?}"
+        );
+        let users = engine.find_functions_using(FieldKind::Parameter, "ANT", Some(scope));
+        assert!(
+            matches!(&users, Err(error) if error.code() == "invalid_input"
+                && error.to_string().contains("invalid device_scope")),
+            "find_functions_using scope {scope:?} should fail with invalid_input, got {users:?}"
+        );
         let report = engine.validate_line(line, Some(scope))?;
         assert_eq!(report.status, ValidationStatus::Invalid);
         assert!(

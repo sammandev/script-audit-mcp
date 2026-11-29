@@ -278,6 +278,9 @@ impl Engine {
         name: &str,
         device_scope: Option<&str>,
     ) -> Result<DefinitionLookup> {
+        if let Some(scope) = device_scope {
+            crate::check_device_scope(scope)?;
+        }
         let mut definitions: Vec<_> = self
             .definitions(kind)
             .iter()
@@ -318,6 +321,9 @@ impl Engine {
         name: &str,
         device_scope: Option<&str>,
     ) -> Result<FieldUsers> {
+        if let Some(scope) = device_scope {
+            crate::check_device_scope(scope)?;
+        }
         let links: Vec<&Link> = self
             .links(kind)
             .iter()
