@@ -1371,7 +1371,7 @@ mod tests {
     #[test]
     fn numeric_tokens_require_canonical_forms() {
         for (kind, unit, tokens, valid) in [
-            ("int", "dB", vec!["+5dB", "007dB"], false),
+            ("int", "dB", vec!["+5dB", "007dB", "5.0dB"], false),
             ("int", "dB", vec!["5dB", "-3dB", "0dB"], true),
             (
                 "double",
