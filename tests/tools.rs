@@ -552,6 +552,22 @@ fn function_rows_filter_page_and_project_deterministically() -> Result<()> {
         ..FunctionQuery::default()
     })?;
     assert_eq!(names(&composable), ["OPEN"]);
+    // composable_only scores before the page: CLOSE sorts first but is unsupported.
+    let composable_page = page(FunctionQuery {
+        composable_only: Some(true),
+        limit: Some(1),
+        ..FunctionQuery::default()
+    })?;
+    assert_eq!(names(&composable_page), ["OPEN"]);
+    assert_eq!(composable_page.next_cursor.as_deref(), Some("fn1.1"));
+    // Filters combine before the page: the only "instrument_control" row sorts last.
+    let filtered_page = page(FunctionQuery {
+        category: Some("instrument_control".into()),
+        limit: Some(1),
+        ..FunctionQuery::default()
+    })?;
+    assert_eq!(names(&filtered_page), ["TX_MULTI_VERIFICATION"]);
+    assert_eq!(filtered_page.next_cursor, None);
 
     let mut cursor = None;
     let mut paged = Vec::new();
