@@ -502,6 +502,9 @@ impl Engine {
         device_scope: Option<&str>,
     ) -> Result<FunctionReadiness> {
         let function = self.resolve_function(device, name)?;
+        if let Some(scope) = device_scope {
+            crate::check_device_scope(scope)?;
+        }
         Ok(self.readiness_of(function, device_scope))
     }
 

@@ -1322,6 +1322,13 @@ fn empty_device_scope_is_invalid_input() -> Result<()> {
                 && error.to_string().contains("invalid device_scope")),
             "find_functions_using scope {scope:?} should fail with invalid_input, got {users:?}"
         );
+        let readiness =
+            engine.function_readiness("DLLWIFI_TEST", "TX_MULTI_VERIFICATION", Some(scope));
+        assert!(
+            matches!(&readiness, Err(error) if error.code() == "invalid_input"
+                && error.to_string().contains("invalid device_scope")),
+            "function_readiness scope {scope:?} should fail with invalid_input, got {readiness:?}"
+        );
         let report = engine.validate_line(line, Some(scope))?;
         assert_eq!(report.status, ValidationStatus::Invalid);
         assert!(
