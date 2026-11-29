@@ -1,6 +1,6 @@
 //! Read-only catalog discovery: Script devices, readiness, field lookups, search, and Examples.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -241,17 +241,9 @@ impl Engine {
     pub fn list_devices(&self) -> Result<Vec<DeviceRow>> {
         let mut devices: BTreeMap<(String, String), DeviceRow> = BTreeMap::new();
         for function in self.list_functions(None)? {
-            let device = script_device(&function.source, &function.interface);
-            let reachable = crate::device_target(&device).is_ok_and(|(source, interface)| {
-                source == function.source && interface.eq_ignore_ascii_case(&function.interface)
-            });
-            if !reachable {
+            let Some((device, key)) = script_device_key(&function) else {
                 continue;
-            }
-            let key = (
-                function.source.clone(),
-                function.interface.to_ascii_uppercase(),
-            );
+            };
             let row = devices.entry(key).or_insert_with(|| DeviceRow {
                 script_device: device,
                 mode_suffixes: if function.source == "DLL" {
@@ -268,6 +260,16 @@ impl Engine {
             row.composable_count += usize::from(function.composition_supported);
         }
         Ok(devices.into_values().collect())
+    }
+
+    /// Count of reachable Script devices, without composing per-Function schemas.
+    fn device_count(&self) -> usize {
+        self.snapshot
+            .functions
+            .iter()
+            .filter_map(|function| script_device_key(function).map(|(_, key)| key))
+            .collect::<BTreeSet<_>>()
+            .len()
     }
 
     /// Global and scoped definitions named `name` (case-insensitive). A Device scope keeps
@@ -1162,6 +1164,24 @@ impl Engine {
     }
 }
 
+/// The Script device token and dedupe key for a reachable Function, else `None`.
+fn script_device_key(function: &Function) -> Option<(String, (String, String))> {
+    let device = script_device(&function.source, &function.interface);
+    crate::device_target(&device)
+        .is_ok_and(|(source, interface)| {
+            source == function.source && interface.eq_ignore_ascii_case(&function.interface)
+        })
+        .then(|| {
+            (
+                device,
+                (
+                    function.source.clone(),
+                    function.interface.to_ascii_uppercase(),
+                ),
+            )
+        })
+}
+
 fn parse_payload(
     raw: &str,
     criterion: bool,
@@ -1301,7 +1321,7 @@ impl Engine {
             server_version: env!("CARGO_PKG_VERSION").into(),
             counts: CatalogCounts {
                 functions: snapshot.functions.len(),
-                script_devices: self.list_devices()?.len(),
+                script_devices: self.device_count(),
                 parameter_definitions: snapshot.parameter_definitions.len(),
                 criteria_definitions: snapshot.criteria_definitions.len(),
                 parameter_links: snapshot.parameter_links.len(),
