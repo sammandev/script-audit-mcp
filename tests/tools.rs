@@ -9885,6 +9885,17 @@ async fn bundle_catalog_keeps_unaudited_dispatch_suffixes_incomplete() -> Result
             .get_function("DLLWIFI_TEST#UNPROVEN", "TX_MULTI_VERIFICATION", None)
             .is_err()
     );
+    // The lowercase dll prefix strips the suffix the same way: an unaudited
+    // mode degrades the row to `incomplete` instead of failing `invalid_input`.
+    let text = "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"dllwifi_test#UNPROVEN|TX_MULTI_VERIFICATION|ANT=15|NULL|1|QUIT|FAIL\"\n";
+    let report = bundle_report(bundle_arguments(text)).await?;
+    assert_eq!(report["layers"]["catalog"], "incomplete", "{report}");
+    assert_eq!(report["status"], "incomplete", "{report}");
+    assert_eq!(report["execution"][0]["device"], "dllwifi_test#UNPROVEN");
+    let text = "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"dllwifi_test#QUICK|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|QUIT|FAIL\"\n";
+    let report = bundle_report(bundle_arguments(text)).await?;
+    assert_eq!(report["layers"]["catalog"], "valid", "{report}");
+    assert_eq!(report["status"], "valid", "{report}");
     Ok(())
 }
 
