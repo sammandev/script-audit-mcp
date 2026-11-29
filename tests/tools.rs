@@ -1252,6 +1252,30 @@ fn examples_follow_case_insensitive_function_resolution() -> Result<()> {
 }
 
 #[test]
+fn examples_match_stored_function_key_case_insensitively() -> Result<()> {
+    let mut snapshot = fixture_snapshot();
+    let canonical = snapshot.examples[0].clone();
+    snapshot.examples.extend([
+        Example {
+            function_name: "tx_multi_verification".into(),
+            ..canonical.clone()
+        },
+        Example {
+            function_source: "dll".into(),
+            ..canonical.clone()
+        },
+    ]);
+    let engine = Engine::new(snapshot);
+    for name in ["TX_MULTI_VERIFICATION", "tx_multi_verification"] {
+        let schema = engine.get_function("DLLWIFI_TEST", name, None)?;
+        assert_eq!(schema.examples.len(), 3);
+        let suggestions = engine.suggest_criteria("DLLWIFI_TEST", name, None)?;
+        assert_eq!(suggestions.examples.len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
 fn empty_device_scope_is_invalid_input() -> Result<()> {
     let engine = fixture();
     let line = "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|";
