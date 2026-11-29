@@ -1042,6 +1042,7 @@ mod tests {
              INSERT INTO examples (function_source, function_name, device_name, script) VALUES
                  ('BUILT-IN', 'SENDSTR', '', 'SSH|SENDSTR|payload|NULL|1'),
                  ('DLL', 'TX_MULTI_VERIFICATION', 'IOT', 'DLLIOT|TX_MULTI_VERIFICATION|ANT=1|NULL|1|NULL|NULL|NULL'),
+                 ('DLL', 'tx_multi_verification', 'WIFI_TEST', 'DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|NULL|NULL|NULL'),
                  ('DLL', 'RX', '', 'DLLWIFI_TEST|RX|CHANNEL=1|NULL|1|NULL|NULL|NULL');
              INSERT INTO functions (source, interface, name, convention) VALUES
                  ('BUILT-IN', 'DLLWIFI_TEST', 'TX_MULTI_VERIFICATION', 2),
@@ -1134,8 +1135,22 @@ mod tests {
             Ok(())
         };
 
+        // An Example stored under a differently-cased key still resolves:
+        // `function_snapshot` scopes examples at SQL level, so this is the only
+        // check that would catch a case-sensitive `linked_examples` regression.
+        let assert_case_folded_example = |catalog: &PostgresCatalog| -> Result<()> {
+            let engine = crate::Engine::new(
+                catalog.function_snapshot("DLLWIFI_TEST", "TX_MULTI_VERIFICATION")?,
+            );
+            let schema = engine.get_function("DLLWIFI_TEST", "tx_multi_verification", None)?;
+            assert_eq!(schema.examples.len(), 1);
+            assert_eq!(schema.examples[0].function_name, "tx_multi_verification");
+            Ok(())
+        };
+
         assert_lookups_match(&fixture.catalog)?;
         assert_device_snapshots_match(&fixture.catalog)?;
+        assert_case_folded_example(&fixture.catalog)?;
         let scoped = fixture
             .catalog
             .function_snapshot("DLLIOT", "tx_multi_verification")?;
@@ -1144,7 +1159,7 @@ mod tests {
         assert_eq!(scoped.criteria_definitions.len(), 2);
         assert_eq!(scoped.parameter_links.len(), 2);
         assert_eq!(scoped.criteria_links.len(), 1);
-        assert_eq!(scoped.examples.len(), 1);
+        assert_eq!(scoped.examples.len(), 2);
 
         connection.batch_execute(
             "CREATE VIEW mcp_v1_functions AS
@@ -1162,6 +1177,7 @@ mod tests {
         )?;
         assert_lookups_match(&fixture.catalog)?;
         assert_device_snapshots_match(&fixture.catalog)?;
+        assert_case_folded_example(&fixture.catalog)?;
         let scoped = fixture
             .catalog
             .function_snapshot("DLLIOT", "TX_MULTI_VERIFICATION")?;
