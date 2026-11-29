@@ -17,12 +17,45 @@ pub(crate) struct LinePreview {
     validation_error: Option<String>,
 }
 
-pub(crate) fn line(engine: &Engine, line: &str, device_scope: Option<&str>) -> LinePreview {
-    let interfaces = devices::interfaces(&engine.snapshot.functions);
-    line_with_interfaces(engine, line, device_scope, &interfaces)
+/// The Script device and Function a scoped snapshot must hold for `line_with_interfaces`:
+/// the corrected DLL device when an Interface alias would rewrite the line, else the
+/// line's own fields. `None` when the line carries no resolvable device.
+pub(crate) fn snapshot_target(
+    line: &str,
+    interfaces: &[(String, String)],
+) -> Option<(String, String)> {
+    if crate::is_commented_line(line) || !crate::is_supported_line_width(line.split('|').count()) {
+        return None;
+    }
+    let (device, remainder) = line.split_once('|')?;
+    let function = remainder.split('|').next().unwrap_or_default();
+    correction_candidate(device, interfaces)
+        .map(|candidate| (candidate, function.to_string()))
+        .or_else(|| {
+            crate::device_target(device)
+                .ok()
+                .map(|_| (device.to_string(), function.to_string()))
+        })
 }
 
-fn line_with_interfaces(
+fn correction_candidate(device: &str, interfaces: &[(String, String)]) -> Option<String> {
+    let (base, suffix) = match device.split_once('#') {
+        Some((base, mode @ ("QUICK" | "PROXY"))) => (base, Some(mode)),
+        Some(_) => (device, None),
+        None => (device, None),
+    };
+    let matched = devices::resolve(base, interfaces).ok()?;
+    if matched.matched_by == devices::MatchedBy::Interface
+        && matched.script_device.starts_with("DLL")
+    {
+        let mode = suffix.map(|mode| format!("#{mode}")).unwrap_or_default();
+        Some(format!("{}{mode}", matched.script_device))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn line_with_interfaces(
     engine: &Engine,
     line: &str,
     device_scope: Option<&str>,
@@ -32,22 +65,11 @@ fn line_with_interfaces(
     if !crate::is_commented_line(line)
         && crate::is_supported_line_width(line.split('|').count())
         && let Some((device, remainder)) = line.split_once('|')
+        && let Some(candidate) = correction_candidate(device, interfaces)
     {
-        let (base, suffix) = match device.split_once('#') {
-            Some((base, mode @ ("QUICK" | "PROXY"))) => (base, Some(mode)),
-            Some(_) => (device, None),
-            None => (device, None),
-        };
-        if let Ok(matched) = devices::resolve(base, interfaces)
-            && matched.matched_by == devices::MatchedBy::Interface
-            && matched.script_device.starts_with("DLL")
-        {
-            let mode = suffix.map(|mode| format!("#{mode}")).unwrap_or_default();
-            let candidate = format!("{}{mode}", matched.script_device);
-            let function = remainder.split('|').next().unwrap_or_default();
-            if engine.resolve_function(&candidate, function).is_ok() {
-                corrected = format!("{candidate}|{remainder}");
-            }
+        let function = remainder.split('|').next().unwrap_or_default();
+        if engine.resolve_function(&candidate, function).is_ok() {
+            corrected = format!("{candidate}|{remainder}");
         }
     }
     let (validation, validation_error) = match engine.validate_line(&corrected, device_scope) {
@@ -179,7 +201,12 @@ mod tests {
             ..Snapshot::default()
         });
         let source = "WIFI_TEST|RUN|NULL|NULL|100";
-        let preview = line(&engine, source, None);
+        let preview = line_with_interfaces(
+            &engine,
+            source,
+            None,
+            &devices::interfaces(&engine.snapshot.functions),
+        );
         assert_eq!(preview.corrected, source);
         assert!(!preview.changed);
     }

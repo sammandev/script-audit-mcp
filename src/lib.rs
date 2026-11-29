@@ -135,6 +135,7 @@ pub trait Catalog: Send + Sync {
 pub struct Engine {
     snapshot: Snapshot,
     index: CatalogIndex,
+    interfaces: Option<Vec<(String, String)>>,
 }
 
 /// Links grouped by function and definitions grouped by name, built once per
@@ -180,7 +181,20 @@ impl CatalogIndex {
 impl Engine {
     pub fn new(snapshot: Snapshot) -> Self {
         let index = CatalogIndex::new(&snapshot);
-        Self { snapshot, index }
+        Self {
+            snapshot,
+            index,
+            interfaces: None,
+        }
+    }
+
+    /// An Engine over a scoped snapshot whose `(source, interface)` pairs come from
+    /// the catalog read, so device resolution and suggestions see the same devices
+    /// a full snapshot would expose.
+    pub fn with_interfaces(snapshot: Snapshot, interfaces: Vec<(String, String)>) -> Self {
+        let mut engine = Self::new(snapshot);
+        engine.interfaces = Some(interfaces);
+        engine
     }
 
     pub fn compose_line(&self, request: ComposeRequest) -> Result<ComposeResult> {
@@ -515,7 +529,9 @@ impl Engine {
     }
 
     fn interfaces(&self) -> Vec<(String, String)> {
-        devices::interfaces(&self.snapshot.functions)
+        self.interfaces
+            .clone()
+            .unwrap_or_else(|| devices::interfaces(&self.snapshot.functions))
     }
 
     pub fn list_functions(&self, device: Option<&str>) -> Result<Vec<Function>> {
