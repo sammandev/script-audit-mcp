@@ -548,7 +548,12 @@ impl McpServer {
             request.device.clone(),
             Alias::Reject,
             move |catalog, device| catalog.function_snapshot_without_examples(device, &name),
-            move |engine, _| engine.compose_line(request),
+            move |engine, device| {
+                engine.compose_line(ComposeRequest {
+                    device: device.to_string(),
+                    ..request
+                })
+            },
         )
         .await
     }
@@ -782,7 +787,7 @@ impl McpServer {
                     }
                 }
             };
-            let output = operation(Engine::new(snapshot), &device)?;
+            let output = operation(Engine::new(snapshot), &matched.script_device)?;
             match alias {
                 Alias::Accept => annotated(output, &matched),
                 Alias::Reject => plain(output),
@@ -1163,15 +1168,37 @@ mod tests {
         impl PartialCatalog {
             fn scoped(&self, device: &str, name: Option<&str>) -> EngineResult<Snapshot> {
                 let (source, interface) = crate::device_target(device)?;
+                let functions: Vec<_> = functions()
+                    .into_iter()
+                    .filter(|function| {
+                        function.source == source
+                            && function.interface.eq_ignore_ascii_case(interface)
+                            && name.is_none_or(|name| function.name.eq_ignore_ascii_case(name))
+                    })
+                    .collect();
+                let payload = |device_name: &str| crate::model::Definition {
+                    name: "PAYLOAD".into(),
+                    device_name: device_name.into(),
+                    kind: "string".into(),
+                    cardinality: "SINGLE".into(),
+                    value_pattern: "<session>@<payload>".into(),
+                    ..crate::model::Definition::default()
+                };
+                let link = |function: &crate::model::Function| crate::model::Link {
+                    name: "PAYLOAD".into(),
+                    function_source: function.source.clone(),
+                    function_name: function.name.clone(),
+                    device_name: function.interface.clone(),
+                    position: Some(1),
+                    required: true,
+                };
                 Ok(Snapshot {
-                    functions: functions()
-                        .into_iter()
-                        .filter(|function| {
-                            function.source == source
-                                && function.interface.eq_ignore_ascii_case(interface)
-                                && name.is_none_or(|name| function.name.eq_ignore_ascii_case(name))
-                        })
+                    parameter_definitions: functions
+                        .iter()
+                        .map(|function| payload(&function.interface))
                         .collect(),
+                    parameter_links: functions.iter().map(&link).collect(),
+                    functions,
                     ..Snapshot::default()
                 })
             }
@@ -1288,6 +1315,31 @@ mod tests {
                 "diagnostics": [],
                 "candidates": ["DLLWIFI_TEST"]
             }}))
+        );
+
+        let composed = server
+            .compose_line(Parameters(ComposeRequest {
+                device: "ssh".into(),
+                function: "OPEN".into(),
+                device_scope: None,
+                params: [(
+                    "PAYLOAD".into(),
+                    crate::model::Value::Single("DUT@echo".into()),
+                )]
+                .into(),
+                criteria: Default::default(),
+                param_sections: Vec::new(),
+                criteria_sections: Vec::new(),
+                timeout: 1,
+                pass_path: None,
+                fail_path: None,
+                error_code: None,
+            }))
+            .await?;
+        assert_ne!(composed.is_error, Some(true), "{composed:?}");
+        assert_eq!(
+            composed.structured_content.unwrap_or_default()["line"],
+            "SSH|OPEN|DUT@echo|NULL|1"
         );
         Ok(())
     }
