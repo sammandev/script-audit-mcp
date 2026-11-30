@@ -432,7 +432,7 @@ impl Engine {
 
     /// One Script device's row with readiness counts and the fields its Functions link.
     pub fn get_device(&self, device: &str) -> Result<DeviceSummary> {
-        let functions = self.list_functions(Some(device))?;
+        let functions = self.unscored_functions(Some(device))?;
         let (source, interface) = crate::device_target(device)?;
         let row = self
             .list_devices()?
@@ -908,7 +908,7 @@ impl Engine {
                 let functions: Vec<&Function> = match query.function.as_deref() {
                     Some(name) => vec![self.resolve_function(device, name)?],
                     None => {
-                        self.list_functions(Some(device))?;
+                        self.unscored_functions(Some(device))?;
                         let (source, interface) = crate::device_target(device)?;
                         self.snapshot
                             .functions
