@@ -40,9 +40,9 @@ impl SqliteCatalog {
         Ok(connection)
     }
 
-    fn function_read(&self, device: &str, name: &str) -> Result<Snapshot> {
+    fn function_read(&self, device: &str, name: &str, examples: bool) -> Result<Snapshot> {
         let Ok((source, interface)) = crate::device_target(device) else {
-            return self.read(None, false);
+            return self.read(None, examples);
         };
         let name = name.trim_end_matches(['\r', '\n']);
         if interface.contains('\0') || name.contains('\0') {
@@ -54,7 +54,7 @@ impl SqliteCatalog {
                 interface.to_ascii_uppercase(),
                 name.to_ascii_uppercase(),
             )),
-            false,
+            examples,
         )
     }
 
@@ -81,6 +81,16 @@ impl SqliteCatalog {
         } else {
             format!(
                 " WHERE (function_source, function_name) IN (SELECT source, name FROM functions{function_filter})"
+            )
+        };
+        // Examples tolerate a stored key whose case differs from the Function
+        // row; the in-memory match in `Engine::function_examples` folds case,
+        // so the SQL scope must as well or it drops the row before that check.
+        let linked_examples = if params.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " WHERE (upper(function_source), upper(function_name)) IN (SELECT upper(source), upper(name) FROM functions{function_filter})"
             )
         };
         let defined = |links: &str| {
@@ -131,7 +141,7 @@ impl SqliteCatalog {
             rows(
                 &transaction,
                 &format!(
-                    "SELECT function_source, device_name, function_name, script, meaning FROM examples{linked} ORDER BY id"
+                    "SELECT function_source, device_name, function_name, script, meaning FROM examples{linked_examples} ORDER BY id"
                 ),
                 params,
                 |row| {
@@ -168,8 +178,12 @@ impl Catalog for SqliteCatalog {
         self.read(None, false)
     }
 
+    fn function_snapshot(&self, device: &str, name: &str) -> Result<Snapshot> {
+        self.function_read(device, name, true)
+    }
+
     fn function_snapshot_without_examples(&self, device: &str, name: &str) -> Result<Snapshot> {
-        self.function_read(device, name)
+        self.function_read(device, name, false)
     }
 
     fn interfaces(&self) -> Result<Vec<(String, String)>> {
