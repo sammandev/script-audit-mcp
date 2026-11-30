@@ -11590,6 +11590,46 @@ mod database {
     }
 
     #[test]
+    fn db_function_snapshot_matches_differently_cased_example_key() -> Result<()> {
+        let fixture = FixtureDatabase::new()?;
+        let connection = Connection::open(fixture.catalog.path())?;
+        // An Example stored under a differently-cased key still resolves:
+        // `function_snapshot` scopes examples at SQL level, so this is the only
+        // check that would catch a case-sensitive scope-filter regression.
+        connection.execute(
+            "INSERT INTO examples (function_source, device_name, function_name, script, meaning) VALUES (?, ?, ?, ?, ?)",
+            params![
+                "DLL",
+                "WIFI_TEST",
+                "tx_multi_verification",
+                "DLLWIFI_TEST|tx_multi_verification|ANT=15,2|NULL|20000|NEXT|FAIL|",
+                "Fixture: differently cased key"
+            ],
+        )?;
+        // An Example for another function, which the scoped read must exclude.
+        connection.execute(
+            "INSERT INTO examples (function_source, device_name, function_name, script, meaning) VALUES (?, ?, ?, ?, ?)",
+            params!["BUILT-IN", "SSH", "OPEN", "SSH|OPEN|", "Fixture: other function"],
+        )?;
+        drop(connection);
+        let snapshot = fixture
+            .catalog
+            .function_snapshot("DLLWIFI_TEST", "TX_MULTI_VERIFICATION")?;
+        assert_eq!(snapshot.functions.len(), 1);
+        assert_eq!(snapshot.examples.len(), 2);
+        assert!(
+            snapshot
+                .examples
+                .iter()
+                .any(|example| example.function_name == "tx_multi_verification")
+        );
+        let engine = Engine::new(snapshot);
+        let schema = engine.get_function("DLLWIFI_TEST", "TX_MULTI_VERIFICATION", None)?;
+        assert_eq!(schema.examples.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn db_catalog_reads_without_changing_file_or_creating_missing_database() -> Result<()> {
         let fixture = FixtureDatabase::new()?;
         let before = fs::read(fixture.catalog.path())?;
