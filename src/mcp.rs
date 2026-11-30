@@ -543,11 +543,12 @@ impl McpServer {
         &self,
         Parameters(request): Parameters<ComposeRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
-        let name = request.function.clone();
         self.invoke_device(
             request.device.clone(),
             Alias::Reject,
-            move |catalog, device| catalog.function_snapshot_without_examples(device, &name),
+            // Device scope so the canonical-casing minimum sees every interface
+            // spelling on this Script device, matching `resolve`/`list_devices`.
+            |catalog, device| catalog.device_snapshot(device),
             move |engine, device| {
                 engine.compose_line(ComposeRequest {
                     device: device.to_string(),
@@ -1150,6 +1151,18 @@ mod tests {
                     ..Function::default()
                 },
                 Function {
+                    source: "BUILT-IN".into(),
+                    interface: "ssh".into(),
+                    name: "SENDSTR".into(),
+                    convention: Some(1),
+                    audited_grammar: Some(crate::model::AuditedGrammar {
+                        encoding: "raw".into(),
+                        scope: "line".into(),
+                        script_keys: Vec::new(),
+                    }),
+                    ..Function::default()
+                },
+                Function {
                     source: "DLL".into(),
                     interface: "WIFI_TEST".into(),
                     name: "TX".into(),
@@ -1176,16 +1189,16 @@ mod tests {
                             && name.is_none_or(|name| function.name.eq_ignore_ascii_case(name))
                     })
                     .collect();
-                let payload = |device_name: &str| crate::model::Definition {
-                    name: "PAYLOAD".into(),
-                    device_name: device_name.into(),
+                let payload = |function: &crate::model::Function| crate::model::Definition {
+                    name: format!("PAYLOAD_{}", function.name),
+                    device_name: function.interface.clone(),
                     kind: "string".into(),
                     cardinality: "SINGLE".into(),
                     value_pattern: "<session>@<payload>".into(),
                     ..crate::model::Definition::default()
                 };
                 let link = |function: &crate::model::Function| crate::model::Link {
-                    name: "PAYLOAD".into(),
+                    name: format!("PAYLOAD_{}", function.name),
                     function_source: function.source.clone(),
                     function_name: function.name.clone(),
                     device_name: function.interface.clone(),
@@ -1193,10 +1206,7 @@ mod tests {
                     required: true,
                 };
                 Ok(Snapshot {
-                    parameter_definitions: functions
-                        .iter()
-                        .map(|function| payload(&function.interface))
-                        .collect(),
+                    parameter_definitions: functions.iter().map(&payload).collect(),
                     parameter_links: functions.iter().map(&link).collect(),
                     functions,
                     ..Snapshot::default()
@@ -1323,7 +1333,7 @@ mod tests {
                 function: "OPEN".into(),
                 device_scope: None,
                 params: [(
-                    "PAYLOAD".into(),
+                    "PAYLOAD_OPEN".into(),
                     crate::model::Value::Single("DUT@echo".into()),
                 )]
                 .into(),
@@ -1340,6 +1350,33 @@ mod tests {
         assert_eq!(
             composed.structured_content.unwrap_or_default()["line"],
             "SSH|OPEN|DUT@echo|NULL|1"
+        );
+
+        // The requested function's own interface is not the device's canonical
+        // spelling, so the line still takes the first-sorted casing.
+        let mixed = server
+            .compose_line(Parameters(ComposeRequest {
+                device: "ssh".into(),
+                function: "SENDSTR".into(),
+                device_scope: None,
+                params: [(
+                    "PAYLOAD_SENDSTR".into(),
+                    crate::model::Value::Single("DUT@echo".into()),
+                )]
+                .into(),
+                criteria: Default::default(),
+                param_sections: Vec::new(),
+                criteria_sections: Vec::new(),
+                timeout: 1,
+                pass_path: None,
+                fail_path: None,
+                error_code: None,
+            }))
+            .await?;
+        assert_ne!(mixed.is_error, Some(true), "{mixed:?}");
+        assert_eq!(
+            mixed.structured_content.unwrap_or_default()["line"],
+            "SSH|SENDSTR|DUT@echo|NULL|1"
         );
         Ok(())
     }
