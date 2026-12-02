@@ -26,6 +26,15 @@ REQUIRED_ARTIFACTS = (
     "parity.log",
     "operator-checklist.md",
 )
+TRANSIENT_ARTIFACTS = REQUIRED_ARTIFACTS + (
+    "lifecycle.json",
+    "database-rehearsal.log",
+    "mcp-build.log",
+    "mcp-server.log",
+    "mcp-smoke.log",
+    "cleanup.log",
+)
+
 REQUIRED_CATALOG_INFO_KEYS = {
     "contract",
     "revision",
@@ -86,6 +95,11 @@ def role_dsn(admin_dsn: str, password: str) -> str:
         host = f"{host}:{parts.port}"
     netloc = f"script_audit_mcp:{quote(password, safe='')}@{host}"
     return urlunsplit((parts.scheme, netloc, "/master_control_functions", parts.query, ""))
+
+
+def clear_rehearsal_evidence(output: Path) -> None:
+    for name in TRANSIENT_ARTIFACTS:
+        (output / name).unlink(missing_ok=True)
 
 
 def validate_evidence_bundle(output: Path) -> list[str]:
@@ -389,6 +403,7 @@ def main() -> int:
     repository = Path(__file__).resolve().parents[1]
     output = options.output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
+    clear_rehearsal_evidence(output)
     password = generate_role_password()
     environment = os.environ.copy()
     environment["REHEARSAL_ROLE_PASSWORD"] = password

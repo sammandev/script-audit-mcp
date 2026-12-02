@@ -126,6 +126,14 @@ class RehearseCutoverTests(unittest.TestCase):
         rehearsal_section = combined[combined.index("rehearse-cutover.py"):]
         self.assertIn("does not access production", rehearsal_section.lower())
 
+    def test_clear_rehearsal_evidence_removes_stale_lifecycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            for name in rehearse.TRANSIENT_ARTIFACTS:
+                (output / name).write_text("stale")
+            rehearse.clear_rehearsal_evidence(output)
+            self.assertEqual(list(output.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
