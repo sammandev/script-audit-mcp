@@ -106,7 +106,7 @@ class RehearseCutoverTests(unittest.TestCase):
                 "server_version": "0.1.0",
                 "counts": {},
             }))
-            rehearse.write_summary_and_checklist(output, 0)
+            rehearse.write_summary_and_checklist(output, 0, True)
             summary = json.loads((output / "summary.json").read_text())
             self.assertEqual(summary["status"], "pass")
             self.assertEqual(summary["database"], {"migrations_applied": True, "report_sections": 7})
@@ -144,6 +144,17 @@ class RehearseCutoverTests(unittest.TestCase):
             rehearse.cargo_binary_path(root, {"CARGO_TARGET_DIR": "custom-target"}),
             root / "custom-target" / "debug" / "script-audit-mcp",
         )
+
+    def test_summary_marks_failed_rehearsal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            (output / "catalog-report.json").write_text(json.dumps([]))
+            (output / "role-verification.json").write_text(json.dumps({"select_views": 10, "write_rejected": True}))
+            (output / "catalog-info.json").write_text(json.dumps({"contract": "mcp_v1"}))
+            rehearse.write_summary_and_checklist(output, 1, False)
+            summary = json.loads((output / "summary.json").read_text())
+            self.assertEqual(summary["status"], "fail")
+            self.assertEqual(summary["parity"], "fail")
 
 
 if __name__ == "__main__":

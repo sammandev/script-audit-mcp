@@ -363,12 +363,14 @@ def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-def write_summary_and_checklist(output: Path, parity_status: int) -> None:
+def write_summary_and_checklist(
+    output: Path, parity_status: int, rehearsal_passed: bool
+) -> None:
     report = json.loads((output / "catalog-report.json").read_text())
     role = json.loads((output / "role-verification.json").read_text())
     info = json.loads((output / "catalog-info.json").read_text())
     summary = {
-        "status": "pass" if parity_status == 0 else "fail",
+        "status": "pass" if rehearsal_passed else "fail",
         "database": {
             "migrations_applied": True,
             "report_sections": len(report),
@@ -474,8 +476,17 @@ def main() -> int:
                 "cutover rehearsal cleanup",
             )
 
-    errors = validate_evidence_bundle(output) if database_status == 0 and mcp_status == 0 else []
+    artifacts_written = database_status == 0 and mcp_status == 0
+    if artifacts_written:
+        write_summary_and_checklist(
+            output,
+            parity_status,
+            database_status == 0 and mcp_status == 0 and parity_status == 0 and cleanup_status == 0,
+        )
+    errors = validate_evidence_bundle(output) if artifacts_written else []
     errors.extend(secret_scan(output, secrets_to_hide))
+    if errors and artifacts_written:
+        write_summary_and_checklist(output, parity_status, False)
     for error in errors:
         print(f"ERROR: evidence validation: {error}", file=sys.stderr)
     if database_status or mcp_status or parity_status or cleanup_status or errors:
