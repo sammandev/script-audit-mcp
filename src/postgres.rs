@@ -1449,10 +1449,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn postgres_snapshot_uses_mcp_v2_exact_definitions() -> Result<()> {
-        let fixture = Fixture::new_web_contract()?;
-        let mut connection = fixture.catalog.connect()?;
+    fn seed_exact_v2_definitions(connection: &mut Client) -> Result<()> {
         connection.batch_execute(
             "INSERT INTO functions (source, interface, name, convention, created_at, updated_at)
              VALUES
@@ -1485,6 +1482,14 @@ mod tests {
              SELECT id, 'RESULT', 1, 0, 'string', '<crit-b>', 'fixture', 'fixture'
              FROM functions WHERE source = 'DLL' AND interface = 'WIFI_TEST' AND name = 'TX_B';",
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_snapshot_uses_mcp_v2_exact_definitions() -> Result<()> {
+        let fixture = Fixture::new_web_contract()?;
+        let mut connection = fixture.catalog.connect()?;
+        seed_exact_v2_definitions(&mut connection)?;
 
         let snapshot = fixture.catalog.snapshot()?;
         let engine = Engine::new(snapshot);
@@ -1544,6 +1549,7 @@ mod tests {
                  ('DLL', 'WIFI_TEST', 'DUPLICATE', 2, 'fixture', 'fixture'),
                  ('DLL', 'IOT', 'DUPLICATE', 2, 'fixture', 'fixture');",
         )?;
+        seed_exact_v2_definitions(&mut connection)?;
         let api = WebApi::start(&binary, &fixture.web_database_url()?)?;
         let readiness = api.readiness()?;
         let items = readiness
@@ -1575,6 +1581,38 @@ mod tests {
         }
 
         let engine = crate::Engine::new(fixture.catalog.snapshot()?);
+        let exact = engine.get_function("DLLWIFI_TEST", "TX_B", None)?;
+        let power = exact
+            .parameters
+            .iter()
+            .find(|field| field.name == "POWER")
+            .and_then(|field| field.definition.as_ref())
+            .ok_or_else(|| Error::Knowledge("missing exact POWER definition".into()))?;
+        assert_eq!(power.value_pattern, "<tx-b>");
+        let result = exact
+            .criteria
+            .iter()
+            .find(|field| field.name == "RESULT")
+            .and_then(|field| field.definition.as_ref())
+            .ok_or_else(|| Error::Knowledge("missing exact RESULT definition".into()))?;
+        assert_eq!(result.value_pattern, "<crit-b>");
+        let scoped = engine.get_function("DLLWIFI_TEST", "TX_B", Some("WIFI_ALT"))?;
+        let scoped_power = scoped
+            .parameters
+            .iter()
+            .find(|field| field.name == "POWER")
+            .ok_or_else(|| Error::Knowledge("missing scoped POWER field".into()))?;
+        assert_eq!(scoped_power.device_name, "WIFI_ALT");
+        assert_eq!(scoped_power.position, Some(2));
+        assert!(!scoped_power.required);
+        assert_eq!(
+            scoped_power
+                .definition
+                .as_ref()
+                .map(|definition| definition.value_pattern.as_str()),
+            Some("<tx-alt>")
+        );
+        let revision_before = engine.catalog_info()?.revision;
         let mcp_functions = engine.list_functions(None)?;
         let mcp_support = mcp_functions
             .into_iter()
@@ -1612,6 +1650,41 @@ mod tests {
             )),
             Some(&"bundle_ready".to_string())
         );
+        let tx_a = items
+            .iter()
+            .find(|item| {
+                item.get("source").and_then(serde_json::Value::as_str) == Some("DLL")
+                    && item.get("interface").and_then(serde_json::Value::as_str)
+                        == Some("WIFI_TEST")
+                    && item.get("name").and_then(serde_json::Value::as_str) == Some("TX_A")
+            })
+            .ok_or_else(|| Error::Knowledge("readiness response is missing TX_A".into()))?;
+        for (field, expected) in [
+            ("parameter_count", 1),
+            ("criteria_count", 1),
+            ("unaudited_line_key_count", 2),
+            ("unaudited_bundle_key_count", 2),
+        ] {
+            assert_eq!(
+                tx_a.get(field).and_then(serde_json::Value::as_i64),
+                Some(expected),
+                "TX_A readiness field {field}"
+            );
+        }
+
+        connection.batch_execute(
+            "UPDATE function_parameters
+             SET value_pattern = '<tx-b-changed>'
+             WHERE name = 'POWER'
+               AND function_id = (
+                   SELECT id FROM functions
+                   WHERE source = 'DLL' AND interface = 'WIFI_TEST' AND name = 'TX_B'
+               );",
+        )?;
+        let revision_after = crate::Engine::new(fixture.catalog.snapshot()?)
+            .catalog_info()?
+            .revision;
+        assert_ne!(revision_before, revision_after);
         Ok(())
     }
 
