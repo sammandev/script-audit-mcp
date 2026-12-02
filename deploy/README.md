@@ -459,6 +459,30 @@ only the final attempt reports `[FAIL]`. On failure, the summary names the
 failed step and, after a backup exists, the exact rollback command. Colour is
 used only on a terminal; set `NO_COLOR=1` to disable it.
 
+### Catalog v2 acceptance evidence
+
+Before release, the operator runs the disposable cross-repository parity gate
+with an authorized disposable database, never the production catalog:
+
+```sh
+export TEST_DATABASE_URL='<disposable test database URL>'
+python3 deploy/mcp-parity.py --web-repo /path/to/Web_Program_Functions_Database
+```
+
+One passing parity run is required pre-release evidence. It covers web/MCP
+readiness parity, exact migration-0015 definition resolution, scoped lookup
+behavior, catalog revision sensitivity, and readiness summary key-gap fields.
+
+After deployment, run the smoke checks above plus one read-only `catalog_info`
+call through the approved endpoint. Record `contract`, `revision`,
+`revision_source`, `server_version`, and row counts in the release evidence.
+A changed catalog must produce a changed `sha256:` revision; if it does not,
+investigate the snapshot/content-hash contract before approving the release.
+
+Production database edits, migrations, and host execution remain operator-owned.
+The agent must not access the approved host, access the production database, or
+run production migrations.
+
 After passing automation, reconnect clients, check known catalog content,
 retest the changed behavior, confirm the existing web application still works,
 and verify LAN/VPN-only exposure. Passing local protocol checks does not prove

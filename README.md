@@ -36,9 +36,11 @@ python deploy/mcp-parity.py --web-repo /path/to/Web_Program_Functions_Database
 ```
 
 The runner builds the web API, applies the web migrations in a temporary schema,
-and compares every Function's web readiness with the MCP `list_functions`
-composition flag. It requires Go, Rust, and Python; never point it at the
-production catalog.
+compares every Function's web readiness with the MCP `list_functions`
+composition flag, and proves exact migration-0015 definition resolution, scoped
+lookup behavior, catalog revision sensitivity, and readiness summary key-gap
+fields. It requires Go, Rust, and Python; never point it at the production
+catalog.
 
 Example stdio client configuration, replacing the binary path and inheriting its password from a protected launch environment:
 Existing MCP clients must update their command and project-specific database URL variable to the new names shown below.

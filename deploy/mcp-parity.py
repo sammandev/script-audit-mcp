@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run MCP/web readiness parity against a disposable PostgreSQL test database."""
+"""Run MCP/web catalog parity against a disposable PostgreSQL test database."""
 
 import argparse
 import os
@@ -93,7 +93,7 @@ def main() -> int:
             ],
             repository,
             environment,
-            "MCP/web readiness parity test",
+            "MCP/web catalog parity test",
         )
 
 
