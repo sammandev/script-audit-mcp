@@ -1745,18 +1745,37 @@ mod tests {
             for view in views {
                 readonly.query(&format!("SELECT * FROM {view} LIMIT 1"), &[])?;
             }
-            let write_rejected = readonly
-                .execute(
-                    "INSERT INTO functions (source, interface, name, created_at, updated_at)
-                     VALUES ('REHEARSAL', 'REHEARSAL', 'WRITE', 'x', 'x')",
-                    &[],
-                )
-                .is_err();
-            if !write_rejected {
-                return Err(rehearsal_error(
-                    "read-only role was able to write functions",
-                ));
+            let write_operations = [
+                "INSERT INTO functions (source, interface, name, created_at, updated_at)
+                 VALUES ('REHEARSAL', 'REHEARSAL', 'WRITE', 'x', 'x')",
+                "UPDATE functions SET updated_at = 'write' WHERE source = 'REHEARSAL'",
+                "DELETE FROM functions WHERE source = 'REHEARSAL'",
+            ];
+            for sql in write_operations {
+                match readonly.execute(sql, &[]) {
+                    Ok(_) => {
+                        return Err(rehearsal_error(
+                            "read-only role was able to write functions",
+                        ));
+                    }
+                    Err(error) => {
+                        let write_rejection = error
+                            .as_db_error()
+                            .map(|db_error| {
+                                let code = db_error.code();
+                                code == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
+                                    || code == &postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION
+                            })
+                            .unwrap_or(false);
+                        if !write_rejection {
+                            return Err(rehearsal_error(format!(
+                                "write probe failed for an unrelated reason: {error}"
+                            )));
+                        }
+                    }
+                }
             }
+            let write_rejected = true;
             let verification = serde_json::json!({
                 "role": "script_audit_mcp",
                 "database": "master_control_functions",
