@@ -9,7 +9,10 @@ use url::Url;
 
 use crate::{
     Catalog, Error, Result,
-    model::{AuditedGrammar, Definition, Example, Function, Link, ScriptKeyAudit, Snapshot},
+    model::{
+        AuditedGrammar, Definition, Example, Function, Link, OwnedDefinition, ScriptKeyAudit,
+        Snapshot,
+    },
 };
 
 #[derive(Clone)]
@@ -112,7 +115,7 @@ impl Catalog for PostgresCatalog {
     fn interfaces(&self) -> Result<Vec<(String, String)>> {
         let mut connection = self.connect()?;
         let (mut transaction, contract) = read_only(&mut connection)?;
-        let prefix = if contract { "mcp_v1_" } else { "" };
+        let prefix = if contract.mcp_v1 { "mcp_v1_" } else { "" };
         let interfaces = rows(
             &mut transaction,
             &format!(
@@ -126,8 +129,14 @@ impl Catalog for PostgresCatalog {
     }
 }
 
-/// Starts a read-only snapshot transaction and reports whether the `mcp_v1_*` contract exists.
-fn read_only(connection: &mut Client) -> Result<(Transaction<'_>, bool)> {
+/// Starts a read-only snapshot transaction and reports which versioned web catalog contract exists.
+#[derive(Clone, Copy)]
+struct CatalogContract {
+    mcp_v1: bool,
+    mcp_v2: bool,
+}
+
+fn read_only(connection: &mut Client) -> Result<(Transaction<'_>, CatalogContract)> {
     let mut transaction = connection
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -135,11 +144,19 @@ fn read_only(connection: &mut Client) -> Result<(Transaction<'_>, bool)> {
         .start()?;
     transaction.batch_execute("SET LOCAL statement_timeout = '15s'")?;
     // Catalogs carrying the web ADR-0012 contract expose `mcp_v1_*` views
-    // with audited grammar; older catalogs fall back to the base tables
-    // and the built-in grammar profiles.
-    let contract: bool = transaction
-        .query_one("SELECT to_regclass('mcp_v1_functions') IS NOT NULL", &[])?
-        .try_get(0)?;
+    // with audited grammar; migration 0015 adds exact per-Function `mcp_v2_*`
+    // definition rows. Older catalogs fall back to the base tables and the
+    // built-in grammar profiles.
+    let row = transaction.query_one(
+        "SELECT to_regclass('mcp_v1_functions') IS NOT NULL,
+                to_regclass('mcp_v2_function_parameters') IS NOT NULL
+                    AND to_regclass('mcp_v2_function_criteria') IS NOT NULL",
+        &[],
+    )?;
+    let contract = CatalogContract {
+        mcp_v1: row.try_get(0)?,
+        mcp_v2: row.try_get(1)?,
+    };
     Ok((transaction, contract))
 }
 
@@ -198,8 +215,8 @@ impl PostgresCatalog {
     fn read(&self, scope: SnapshotScope<'_>, examples: Examples) -> Result<Snapshot> {
         let mut connection = self.connect()?;
         let (mut transaction, contract) = read_only(&mut connection)?;
-        let prefix = if contract { "mcp_v1_" } else { "" };
-        let grammar_columns = if contract {
+        let prefix = if contract.mcp_v1 { "mcp_v1_" } else { "" };
+        let grammar_columns = if contract.mcp_v1 {
             ", grammar_encoding, grammar_scope"
         } else {
             ""
@@ -265,7 +282,7 @@ impl PostgresCatalog {
                     execution_role: row.try_get("execution_role")?,
                     execution_phase: row.try_get("execution_phase")?,
                     composition_supported: false,
-                    audited_grammar: if contract {
+                    audited_grammar: if contract.mcp_v1 {
                         Some(AuditedGrammar {
                             encoding: row.try_get("grammar_encoding")?,
                             scope: row.try_get("grammar_scope")?,
@@ -281,7 +298,7 @@ impl PostgresCatalog {
             transaction.commit()?;
             return Ok(Snapshot::default());
         }
-        if contract {
+        if contract.mcp_v1 {
             let audited = scoped(
                 "function_source, function_interface, function_name",
                 "source, interface, name",
@@ -337,6 +354,28 @@ impl PostgresCatalog {
             &format!("{prefix}criteria_definitions{}", defined("criteria_links")),
             params,
         )?;
+        let owned_scoped = scoped(
+            "function_source, function_interface, function_name",
+            "source, interface, name",
+        );
+        let owned_parameter_definitions = if contract.mcp_v2 {
+            owned_definitions(
+                &mut transaction,
+                &format!("mcp_v2_function_parameters{owned_scoped}"),
+                params,
+            )?
+        } else {
+            Vec::new()
+        };
+        let owned_criteria_definitions = if contract.mcp_v2 {
+            owned_definitions(
+                &mut transaction,
+                &format!("mcp_v2_function_criteria{owned_scoped}"),
+                params,
+            )?
+        } else {
+            Vec::new()
+        };
         let parameter_links = links(
             &mut transaction,
             &format!("{prefix}parameter_links{linked}"),
@@ -375,6 +414,8 @@ impl PostgresCatalog {
             parameter_links,
             criteria_links,
             examples,
+            owned_parameter_definitions,
+            owned_criteria_definitions,
         })
     }
 }
@@ -416,6 +457,40 @@ fn definitions(
     )
 }
 
+fn owned_definitions(
+    transaction: &mut Transaction<'_>,
+    table: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<OwnedDefinition>> {
+    rows(
+        transaction,
+        &format!(
+            "SELECT function_source, function_interface, function_name, name, description, type, unit, default_value, allowed_values, cardinality, value_pattern, required::BIGINT AS required FROM {table} ORDER BY function_source, function_interface, function_name, position, name"
+        ),
+        params,
+        |row| {
+            let function_interface: String = row.try_get("function_interface")?;
+            Ok(OwnedDefinition {
+                function_source: row.try_get("function_source")?,
+                function_interface: function_interface.clone(),
+                function_name: row.try_get("function_name")?,
+                definition: Definition {
+                    name: row.try_get("name")?,
+                    device_name: function_interface,
+                    description: row.try_get("description")?,
+                    kind: row.try_get("type")?,
+                    unit: row.try_get("unit")?,
+                    default_value: row.try_get("default_value")?,
+                    allowed_values: row.try_get("allowed_values")?,
+                    cardinality: row.try_get("cardinality")?,
+                    value_pattern: row.try_get("value_pattern")?,
+                    required: row.try_get::<_, i64>("required")? != 0,
+                },
+            })
+        },
+    )
+}
+
 fn links(
     transaction: &mut Transaction<'_>,
     table: &str,
@@ -443,6 +518,7 @@ fn links(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Engine;
     use std::{
         io::{Read, Write},
         process::{Child, Command, Stdio},
@@ -1264,36 +1340,44 @@ mod tests {
                  ('DLL', 'WIFI_TEST', 'TX_MULTI_VERIFICATION', 2, 'fixture', 'fixture'),
                  ('DLL', 'WIFI_TEST', 'DUPLICATE', 2, 'fixture', 'fixture'),
                  ('DLL', 'IOT', 'DUPLICATE', 2, 'fixture', 'fixture');
-             INSERT INTO parameter_definitions (
-                 name, device_name, type, cardinality, value_pattern, required, created_at, updated_at
-             ) VALUES ('ANT', 'WIFI_TEST', 'int', 'MULTIPLE', '<ant>', 1, 'fixture', 'fixture');
-             INSERT INTO criteria_definitions (
-                 name, device_name, type, cardinality, value_pattern, created_at, updated_at
-             ) VALUES ('POWER', 'WIFI_TEST', 'double', 'SINGLE', '<power>', 'fixture', 'fixture');
-             INSERT INTO parameter_links (
-                 function_source, function_name, device_name, name, position, required,
-                 created_at, updated_at
-             ) VALUES
-                 ('DLL', 'TX_MULTI_VERIFICATION', 'WIFI_TEST', 'ANT', 1, 1, 'fixture', 'fixture'),
-                 ('DLL', 'DUPLICATE', '', 'ANT', 1, 1, 'fixture', 'fixture');
-             INSERT INTO criteria_links (
-                 function_source, function_name, device_name, name, position, required,
-                 created_at, updated_at
-             ) VALUES ('DLL', 'TX_MULTI_VERIFICATION', 'WIFI_TEST', 'POWER', 2, 0, 'fixture', 'fixture');
-             INSERT INTO examples (
-                 function_source, function_name, device_name, script, meaning, created_at, updated_at
-             ) VALUES
-                 ('DLL', 'TX_MULTI_VERIFICATION', 'WIFI_TEST', 'DLLWIFI_TEST|TX_MULTI_VERIFICATION', 'unique', 'fixture', 'fixture'),
-                 ('DLL', 'DUPLICATE', '', 'DLLWIFI_TEST|DUPLICATE', 'ambiguous', 'fixture', 'fixture');",
+             INSERT INTO function_parameters (
+                 function_id, name, position, required, type, cardinality, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'ANT', 1, 1, 'int', 'MULTIPLE', '<ant>', 'fixture', 'fixture'
+             FROM functions WHERE name = 'TX_MULTI_VERIFICATION';
+             INSERT INTO function_parameters (
+                 function_id, name, position, required, type, cardinality, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'ANT', 1, 1, 'int', 'MULTIPLE', '<wifi-duplicate>', 'fixture', 'fixture'
+             FROM functions WHERE interface = 'WIFI_TEST' AND name = 'DUPLICATE';
+             INSERT INTO function_parameters (
+                 function_id, name, position, required, type, cardinality, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'ANT', 1, 1, 'int', 'MULTIPLE', '<iot-duplicate>', 'fixture', 'fixture'
+             FROM functions WHERE interface = 'IOT' AND name = 'DUPLICATE';
+             INSERT INTO function_criteria (
+                 function_id, name, position, required, type, cardinality, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'POWER', 2, 0, 'double', 'SINGLE', '<power>', 'fixture', 'fixture'
+             FROM functions WHERE name = 'TX_MULTI_VERIFICATION';
+             INSERT INTO function_examples (function_id, script, meaning, created_at, updated_at)
+             SELECT id, 'DLLWIFI_TEST|TX_MULTI_VERIFICATION', 'unique', 'fixture', 'fixture'
+             FROM functions WHERE name = 'TX_MULTI_VERIFICATION';
+             INSERT INTO function_examples (function_id, script, meaning, created_at, updated_at)
+             SELECT id, 'DLLWIFI_TEST|DUPLICATE', 'wifi duplicate', 'fixture', 'fixture'
+             FROM functions WHERE interface = 'WIFI_TEST' AND name = 'DUPLICATE';
+             INSERT INTO function_examples (function_id, script, meaning, created_at, updated_at)
+             SELECT id, 'DLLIOT|DUPLICATE', 'iot duplicate', 'fixture', 'fixture'
+             FROM functions WHERE interface = 'IOT' AND name = 'DUPLICATE';",
         )?;
 
         let snapshot = fixture.catalog.snapshot()?;
         assert_eq!(snapshot.functions.len(), 3);
-        assert_eq!(snapshot.parameter_definitions.len(), 1);
+        assert_eq!(snapshot.parameter_definitions.len(), 2);
         assert_eq!(snapshot.criteria_definitions.len(), 1);
-        assert_eq!(snapshot.parameter_links.len(), 2);
+        assert_eq!(snapshot.parameter_links.len(), 3);
         assert_eq!(snapshot.criteria_links.len(), 1);
-        assert_eq!(snapshot.examples.len(), 2);
+        assert_eq!(snapshot.examples.len(), 3);
 
         let tx = snapshot
             .functions
@@ -1312,8 +1396,12 @@ mod tests {
                 .iter()
                 .any(|audit| { !audit.criterion && audit.name == "ANT" && audit.scope == "line" })
         );
-        assert_eq!(snapshot.parameter_definitions[0].name, "ANT");
-        assert!(snapshot.parameter_definitions[0].required);
+        assert!(
+            snapshot
+                .parameter_definitions
+                .iter()
+                .any(|definition| definition.name == "ANT" && definition.required)
+        );
         assert_eq!(snapshot.criteria_definitions[0].name, "POWER");
         assert_eq!(
             snapshot.parameter_links[0].function_name,
@@ -1329,13 +1417,15 @@ mod tests {
                 &[],
             )?
             .try_get(0)?;
-        let ambiguous_link_interface: String = connection
-            .query_one(
+        let duplicate_link_interfaces: Vec<String> = connection
+            .query(
                 "SELECT function_interface FROM mcp_v1_parameter_links
-                 WHERE function_name = 'DUPLICATE'",
+                 WHERE function_name = 'DUPLICATE' ORDER BY function_interface",
                 &[],
             )?
-            .try_get(0)?;
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
         let unique_example_interface: String = connection
             .query_one(
                 "SELECT function_interface FROM mcp_v1_examples
@@ -1343,17 +1433,96 @@ mod tests {
                 &[],
             )?
             .try_get(0)?;
-        let ambiguous_example_interface: String = connection
-            .query_one(
+        let duplicate_example_interfaces: Vec<String> = connection
+            .query(
                 "SELECT function_interface FROM mcp_v1_examples
-                 WHERE function_name = 'DUPLICATE'",
+                 WHERE function_name = 'DUPLICATE' ORDER BY function_interface",
                 &[],
             )?
-            .try_get(0)?;
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
         assert_eq!(unique_link_interface, "WIFI_TEST");
-        assert_eq!(ambiguous_link_interface, "");
+        assert_eq!(duplicate_link_interfaces, vec!["IOT", "WIFI_TEST"]);
         assert_eq!(unique_example_interface, "WIFI_TEST");
-        assert_eq!(ambiguous_example_interface, "");
+        assert_eq!(duplicate_example_interfaces, vec!["IOT", "WIFI_TEST"]);
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_snapshot_uses_mcp_v2_exact_definitions() -> Result<()> {
+        let fixture = Fixture::new_web_contract()?;
+        let mut connection = fixture.catalog.connect()?;
+        connection.batch_execute(
+            "INSERT INTO functions (source, interface, name, convention, created_at, updated_at)
+             VALUES
+                 ('DLL', 'WIFI_TEST', 'TX_A', 2, 'fixture', 'fixture'),
+                 ('DLL', 'WIFI_TEST', 'TX_B', 2, 'fixture', 'fixture'),
+                 ('DLL', 'WIFI_ALT', 'TX_B', 2, 'fixture', 'fixture');
+             INSERT INTO function_parameters (
+                 function_id, name, position, required, type, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'POWER', 1, 1, 'double', '<tx-a>', 'fixture', 'fixture'
+             FROM functions WHERE source = 'DLL' AND interface = 'WIFI_TEST' AND name = 'TX_A';
+             INSERT INTO function_parameters (
+                 function_id, name, position, required, type, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'POWER', 1, 1, 'double', '<tx-b>', 'fixture', 'fixture'
+             FROM functions WHERE source = 'DLL' AND interface = 'WIFI_TEST' AND name = 'TX_B';
+             INSERT INTO function_parameters (
+                 function_id, name, position, required, type, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'POWER', 2, 0, 'double', '<tx-alt>', 'fixture', 'fixture'
+             FROM functions WHERE source = 'DLL' AND interface = 'WIFI_ALT' AND name = 'TX_B';
+             INSERT INTO function_criteria (
+                 function_id, name, position, required, type, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'RESULT', 1, 0, 'string', '<crit-a>', 'fixture', 'fixture'
+             FROM functions WHERE source = 'DLL' AND interface = 'WIFI_TEST' AND name = 'TX_A';
+             INSERT INTO function_criteria (
+                 function_id, name, position, required, type, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'RESULT', 1, 0, 'string', '<crit-b>', 'fixture', 'fixture'
+             FROM functions WHERE source = 'DLL' AND interface = 'WIFI_TEST' AND name = 'TX_B';",
+        )?;
+
+        let snapshot = fixture.catalog.snapshot()?;
+        let engine = Engine::new(snapshot);
+        let schema = engine.get_function("DLLWIFI_TEST", "TX_B", None)?;
+        let field = schema
+            .parameters
+            .iter()
+            .find(|field| field.name == "POWER")
+            .ok_or_else(|| Error::Knowledge("missing POWER field".into()))?;
+        let definition = field
+            .definition
+            .as_ref()
+            .ok_or_else(|| Error::Knowledge("missing POWER definition".into()))?;
+        assert_eq!(definition.value_pattern, "<tx-b>");
+        let criterion = schema
+            .criteria
+            .iter()
+            .find(|field| field.name == "RESULT")
+            .and_then(|field| field.definition.as_ref())
+            .ok_or_else(|| Error::Knowledge("missing RESULT definition".into()))?;
+        assert_eq!(criterion.value_pattern, "<crit-b>");
+
+        let scoped = engine.get_function("DLLWIFI_TEST", "TX_B", Some("WIFI_ALT"))?;
+        let scoped_field = scoped
+            .parameters
+            .iter()
+            .find(|field| field.name == "POWER")
+            .ok_or_else(|| Error::Knowledge("missing scoped POWER field".into()))?;
+        assert_eq!(scoped_field.device_name, "WIFI_ALT");
+        assert_eq!(scoped_field.position, Some(2));
+        assert!(!scoped_field.required);
+        assert_eq!(
+            scoped_field
+                .definition
+                .as_ref()
+                .map(|definition| definition.value_pattern.as_str()),
+            Some("<tx-alt>")
+        );
         Ok(())
     }
 

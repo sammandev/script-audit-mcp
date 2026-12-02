@@ -48,6 +48,20 @@ pub struct Snapshot {
     pub parameter_links: Vec<Link>,
     pub criteria_links: Vec<Link>,
     pub examples: Vec<Example>,
+    /// Exact per-Function definitions from the web catalog's `mcp_v2_*` contract.
+    /// They are serialized into the catalog content hash because they affect composition,
+    /// but public definition responses still use the legacy definition shape.
+    pub owned_parameter_definitions: Vec<OwnedDefinition>,
+    pub owned_criteria_definitions: Vec<OwnedDefinition>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct OwnedDefinition {
+    pub function_source: String,
+    pub function_interface: String,
+    pub function_name: String,
+    pub definition: Definition,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]

@@ -108,6 +108,7 @@ fn fixture_snapshot() -> Snapshot {
             script: "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|".into(),
             meaning: "Fixture: verify antennas".into(),
         }],
+        ..Snapshot::default()
     }
 }
 
@@ -847,7 +848,7 @@ fn search_catalog_ranks_name_matches_above_descriptions() -> Result<()> {
 
 #[test]
 fn catalog_info_counts_rows_and_hashes_every_catalog_change() -> Result<()> {
-    use script_audit_mcp::model::{AuditedGrammar, ScriptKeyAudit};
+    use script_audit_mcp::model::{AuditedGrammar, OwnedDefinition, ScriptKeyAudit};
 
     let info = fixture().catalog_info()?;
     assert_eq!(info.contract, "legacy");
@@ -900,6 +901,24 @@ fn catalog_info_counts_rows_and_hashes_every_catalog_change() -> Result<()> {
     assert_ne!(
         Engine::new(audited).catalog_info()?.revision,
         audited_info.revision
+    );
+
+    let mut owned = fixture_snapshot();
+    owned.owned_parameter_definitions.push(OwnedDefinition {
+        function_source: "DLL".into(),
+        function_interface: "WIFI_TEST".into(),
+        function_name: "TX_MULTI_VERIFICATION".into(),
+        definition: owned.parameter_definitions[0].clone(),
+    });
+    let owned_info = Engine::new(owned.clone()).catalog_info()?;
+    assert_ne!(owned_info.revision, info.revision);
+    owned.owned_parameter_definitions[0]
+        .definition
+        .value_pattern
+        .push('!');
+    assert_ne!(
+        Engine::new(owned).catalog_info()?.revision,
+        owned_info.revision
     );
     Ok(())
 }

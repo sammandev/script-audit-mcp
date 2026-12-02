@@ -165,6 +165,7 @@ impl SqliteCatalog {
             parameter_links,
             criteria_links,
             examples,
+            ..Snapshot::default()
         })
     }
 }
