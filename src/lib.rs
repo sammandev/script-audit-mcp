@@ -748,13 +748,17 @@ fn select_fields(
             function.name.clone(),
             link.name.clone(),
         );
-        let owned: Vec<_> = definitions
-            .owned_index
-            .get(&owned_key)
-            .into_iter()
-            .flatten()
-            .map(|&position| &definitions.owned[position].definition)
-            .collect();
+        let owned: Vec<_> = if link.device_name.eq_ignore_ascii_case(&function.interface) {
+            definitions
+                .owned_index
+                .get(&owned_key)
+                .into_iter()
+                .flatten()
+                .map(|&position| &definitions.owned[position].definition)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let named: Vec<_> = definitions
             .shared_index
             .get(&link.name)

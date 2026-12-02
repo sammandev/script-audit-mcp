@@ -1457,7 +1457,8 @@ mod tests {
             "INSERT INTO functions (source, interface, name, convention, created_at, updated_at)
              VALUES
                  ('DLL', 'WIFI_TEST', 'TX_A', 2, 'fixture', 'fixture'),
-                 ('DLL', 'WIFI_TEST', 'TX_B', 2, 'fixture', 'fixture');
+                 ('DLL', 'WIFI_TEST', 'TX_B', 2, 'fixture', 'fixture'),
+                 ('DLL', 'WIFI_ALT', 'TX_B', 2, 'fixture', 'fixture');
              INSERT INTO function_parameters (
                  function_id, name, position, required, type, value_pattern, created_at, updated_at
              )
@@ -1468,6 +1469,11 @@ mod tests {
              )
              SELECT id, 'POWER', 1, 1, 'double', '<tx-b>', 'fixture', 'fixture'
              FROM functions WHERE source = 'DLL' AND interface = 'WIFI_TEST' AND name = 'TX_B';
+             INSERT INTO function_parameters (
+                 function_id, name, position, required, type, value_pattern, created_at, updated_at
+             )
+             SELECT id, 'POWER', 2, 0, 'double', '<tx-alt>', 'fixture', 'fixture'
+             FROM functions WHERE source = 'DLL' AND interface = 'WIFI_ALT' AND name = 'TX_B';
              INSERT INTO function_criteria (
                  function_id, name, position, required, type, value_pattern, created_at, updated_at
              )
@@ -1500,6 +1506,23 @@ mod tests {
             .and_then(|field| field.definition.as_ref())
             .ok_or_else(|| Error::Knowledge("missing RESULT definition".into()))?;
         assert_eq!(criterion.value_pattern, "<crit-b>");
+
+        let scoped = engine.get_function("DLLWIFI_TEST", "TX_B", Some("WIFI_ALT"))?;
+        let scoped_field = scoped
+            .parameters
+            .iter()
+            .find(|field| field.name == "POWER")
+            .ok_or_else(|| Error::Knowledge("missing scoped POWER field".into()))?;
+        assert_eq!(scoped_field.device_name, "WIFI_ALT");
+        assert_eq!(scoped_field.position, Some(2));
+        assert!(!scoped_field.required);
+        assert_eq!(
+            scoped_field
+                .definition
+                .as_ref()
+                .map(|definition| definition.value_pattern.as_str()),
+            Some("<tx-alt>")
+        );
         Ok(())
     }
 

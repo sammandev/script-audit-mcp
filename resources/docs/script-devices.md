@@ -27,4 +27,4 @@ Line tools (`compose_line`, `validate_line`, `parse_line`) dispatch on the liter
 
 - When `device_scope` is omitted, it defaults to the resolved Interface.
 - Links with the matching scope override Global links with the same name.
-- On web migration-0015 catalogs, each linked definition resolves to the exact row owned by the selected Function. On older catalogs, it resolves at the exact scope first, then Global. Unrelated scopes are never merged.
+- On web migration-0015 catalogs, a link belonging to the selected Function's own Interface resolves to the exact row owned by that Function. An explicit scope naming another Interface uses that scope's compatibility definition without mixing link metadata across Functions. On older catalogs, definitions resolve at the exact scope first, then Global. Unrelated scopes are never merged.
