@@ -16,7 +16,8 @@ use std::num::IntErrorKind;
 
 use model::{
     ComposeRequest, ComposeResult, CriteriaInput, CriteriaSuggestions, Definition, Diagnostic,
-    Field, Function, FunctionSchema, Link, Severity, Snapshot, ValidationReport, ValidationStatus,
+    Field, Function, FunctionSchema, Link, OwnedDefinition, Severity, Snapshot, ValidationReport,
+    ValidationStatus,
 };
 pub(crate) use script_checker::parser::common::is_comment as is_commented_line;
 
@@ -145,6 +146,8 @@ struct CatalogIndex {
     criteria_links: HashMap<(String, String), Vec<usize>>,
     parameter_definitions: HashMap<String, Vec<usize>>,
     criteria_definitions: HashMap<String, Vec<usize>>,
+    owned_parameter_definitions: HashMap<(String, String, String, String), Vec<usize>>,
+    owned_criteria_definitions: HashMap<(String, String, String, String), Vec<usize>>,
 }
 
 impl CatalogIndex {
@@ -169,11 +172,28 @@ impl CatalogIndex {
             }
             index
         };
+        let owned_definitions = |owned: &[OwnedDefinition]| {
+            let mut index: HashMap<(String, String, String, String), Vec<usize>> = HashMap::new();
+            for (position, row) in owned.iter().enumerate() {
+                index
+                    .entry((
+                        row.function_source.clone(),
+                        row.function_interface.clone(),
+                        row.function_name.clone(),
+                        row.definition.name.clone(),
+                    ))
+                    .or_default()
+                    .push(position);
+            }
+            index
+        };
         Self {
             parameter_links: links(&snapshot.parameter_links),
             criteria_links: links(&snapshot.criteria_links),
             parameter_definitions: definitions(&snapshot.parameter_definitions),
             criteria_definitions: definitions(&snapshot.criteria_definitions),
+            owned_parameter_definitions: owned_definitions(&snapshot.owned_parameter_definitions),
+            owned_criteria_definitions: owned_definitions(&snapshot.owned_criteria_definitions),
         }
     }
 }
@@ -474,8 +494,12 @@ impl Engine {
         let parameters = select_fields(
             &self.snapshot.parameter_links,
             &self.index.parameter_links,
-            &self.snapshot.parameter_definitions,
-            &self.index.parameter_definitions,
+            DefinitionSources {
+                shared: &self.snapshot.parameter_definitions,
+                shared_index: &self.index.parameter_definitions,
+                owned: &self.snapshot.owned_parameter_definitions,
+                owned_index: &self.index.owned_parameter_definitions,
+            },
             function,
             &scope,
         )?;
@@ -494,8 +518,12 @@ impl Engine {
         select_fields(
             &self.snapshot.criteria_links,
             &self.index.criteria_links,
-            &self.snapshot.criteria_definitions,
-            &self.index.criteria_definitions,
+            DefinitionSources {
+                shared: &self.snapshot.criteria_definitions,
+                shared_index: &self.index.criteria_definitions,
+                owned: &self.snapshot.owned_criteria_definitions,
+                owned_index: &self.index.owned_criteria_definitions,
+            },
             function,
             scope,
         )
@@ -671,11 +699,17 @@ pub(crate) fn device_target(device: &str) -> Result<(&str, &str)> {
     Ok((source, interface))
 }
 
+struct DefinitionSources<'a> {
+    shared: &'a [Definition],
+    shared_index: &'a HashMap<String, Vec<usize>>,
+    owned: &'a [OwnedDefinition],
+    owned_index: &'a HashMap<(String, String, String, String), Vec<usize>>,
+}
+
 fn select_fields(
     links: &[Link],
     link_index: &HashMap<(String, String), Vec<usize>>,
-    definitions: &[Definition],
-    definition_index: &HashMap<String, Vec<usize>>,
+    definitions: DefinitionSources<'_>,
     function: &Function,
     scope: &str,
 ) -> Result<Vec<Field>> {
@@ -708,13 +742,27 @@ fn select_fields(
     }
     let mut fields = Vec::new();
     for link in selected.into_values() {
-        let named: Vec<_> = definition_index
+        let owned_key = (
+            function.source.clone(),
+            function.interface.clone(),
+            function.name.clone(),
+            link.name.clone(),
+        );
+        let owned: Vec<_> = definitions
+            .owned_index
+            .get(&owned_key)
+            .into_iter()
+            .flatten()
+            .map(|&position| &definitions.owned[position].definition)
+            .collect();
+        let named: Vec<_> = definitions
+            .shared_index
             .get(&link.name)
             .into_iter()
             .flatten()
-            .map(|&position| &definitions[position])
+            .map(|&position| &definitions.shared[position])
             .collect();
-        let exact: Vec<_> = named
+        let legacy_exact: Vec<_> = named
             .iter()
             .copied()
             .filter(|definition| {
@@ -723,13 +771,15 @@ fn select_fields(
                     .eq_ignore_ascii_case(&link.device_name)
             })
             .collect();
-        let candidates = if exact.is_empty() {
+        let candidates: Vec<&Definition> = if !owned.is_empty() {
+            owned
+        } else if legacy_exact.is_empty() {
             named
                 .into_iter()
                 .filter(|definition| definition.device_name.is_empty())
                 .collect()
         } else {
-            exact
+            legacy_exact
         };
         if candidates.len() > 1 {
             return Err(Error::Knowledge(format!(
