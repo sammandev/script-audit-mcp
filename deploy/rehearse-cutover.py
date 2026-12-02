@@ -270,6 +270,14 @@ def ephemeral_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def cargo_binary_path(repository: Path, environment: dict[str, str]) -> Path:
+    configured = environment.get("CARGO_TARGET_DIR", "")
+    target_dir = Path(configured) if configured else repository / "target"
+    if not target_dir.is_absolute():
+        target_dir = repository / target_dir
+    return target_dir / "debug" / "script-audit-mcp"
+
+
 def run_mcp_stage(
     repository: Path, output: Path, environment: dict[str, str], password: str
 ) -> int:
@@ -288,7 +296,7 @@ def run_mcp_stage(
     server_environment["SCRIPT_AUDIT_DATABASE_URL"] = role_dsn(
         environment["TEST_DATABASE_URL"], password
     )
-    binary = repository / "target" / "debug" / "script-audit-mcp"
+    binary = cargo_binary_path(repository, environment)
     process = subprocess.Popen(
         [str(binary), "--http", "--host", "127.0.0.1", "--port", str(port)],
         cwd=repository,
@@ -414,58 +422,57 @@ def main() -> int:
     )
     secrets_to_hide = [environment.get("TEST_DATABASE_URL", ""), password]
 
-    database_status = run_capture(
-        [
-            "cargo",
-            "test",
-            "--lib",
-            "postgres_cutover_rehearsal_exact_artifacts",
-            "--",
-            "--ignored",
-            "--nocapture",
-        ],
-        repository,
-        environment,
-        output / "database-rehearsal.log",
-        "database cutover rehearsal",
-    )
+    database_status = 1
     mcp_status = 1
     parity_status = 1
-    if database_status == 0:
-        mcp_status = run_mcp_stage(repository, output, environment, password)
-        parity_status = run_capture(
-            [
-                sys.executable,
-                "deploy/mcp-parity.py",
-                "--web-repo",
-                str(web_repo),
-            ],
-            repository,
-            environment,
-            output / "parity.log",
-            "MCP/web catalog parity",
-        )
-        if mcp_status == 0:
-            write_summary_and_checklist(output, parity_status)
-
-    if (output / "lifecycle.json").is_file():
-        cleanup_status = run_capture(
+    cleanup_status = 0
+    try:
+        database_status = run_capture(
             [
                 "cargo",
                 "test",
                 "--lib",
-                "postgres_cutover_rehearsal_cleanup",
+                "postgres_cutover_rehearsal_exact_artifacts",
                 "--",
                 "--ignored",
                 "--nocapture",
             ],
             repository,
             environment,
-            output / "cleanup.log",
-            "cutover rehearsal cleanup",
+            output / "database-rehearsal.log",
+            "database cutover rehearsal",
         )
-    else:
-        cleanup_status = 0
+        if database_status == 0:
+            mcp_status = run_mcp_stage(repository, output, environment, password)
+            parity_status = run_capture(
+                [
+                    sys.executable,
+                    "deploy/mcp-parity.py",
+                    "--web-repo",
+                    str(web_repo),
+                ],
+                repository,
+                environment,
+                output / "parity.log",
+                "MCP/web catalog parity",
+            )
+    finally:
+        if (output / "lifecycle.json").is_file():
+            cleanup_status = run_capture(
+                [
+                    "cargo",
+                    "test",
+                    "--lib",
+                    "postgres_cutover_rehearsal_cleanup",
+                    "--",
+                    "--ignored",
+                    "--nocapture",
+                ],
+                repository,
+                environment,
+                output / "cleanup.log",
+                "cutover rehearsal cleanup",
+            )
 
     errors = validate_evidence_bundle(output) if database_status == 0 and mcp_status == 0 else []
     errors.extend(secret_scan(output, secrets_to_hide))

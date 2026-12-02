@@ -134,6 +134,17 @@ class RehearseCutoverTests(unittest.TestCase):
             rehearse.clear_rehearsal_evidence(output)
             self.assertEqual(list(output.iterdir()), [])
 
+    def test_cargo_binary_path_honors_target_dir(self):
+        root = Path("/tmp/repository")
+        self.assertEqual(
+            rehearse.cargo_binary_path(root, {}),
+            root / "target" / "debug" / "script-audit-mcp",
+        )
+        self.assertEqual(
+            rehearse.cargo_binary_path(root, {"CARGO_TARGET_DIR": "custom-target"}),
+            root / "custom-target" / "debug" / "script-audit-mcp",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
