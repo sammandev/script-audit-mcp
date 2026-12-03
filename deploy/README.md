@@ -473,6 +473,23 @@ One passing parity run is required pre-release evidence. It covers web/MCP
 readiness parity, exact migration-0015 definition resolution, scoped lookup
 behavior, catalog revision sensitivity, and readiness summary key-gap fields.
 
+A broader disposable cutover rehearsal can be run before production execution:
+
+```sh
+export TEST_DATABASE_URL='<disposable test database URL>'
+python3 deploy/rehearse-cutover.py \
+  --web-repo /path/to/Web_Program_Functions_Database \
+  --output /path/to/rehearsal-evidence
+```
+
+It proves the exact web SQL artifacts, SELECT-only role shape, MCP startup,
+smoke checks, and parity gate against a disposable `master_control_functions`
+database, then removes only the objects it created. The evidence bundle contains
+`summary.json`, `catalog-report.json`, `role-verification.json`,
+`catalog-info.json`, `parity.log`, and `operator-checklist.md`. This rehearsal
+does not access production and does not certify the external manual 22-case
+reference matrix.
+
 After deployment, run the smoke checks above plus one read-only `catalog_info`
 call through the approved endpoint. Record `contract`, `revision`,
 `revision_source`, `server_version`, and row counts in the release evidence.

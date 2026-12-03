@@ -1531,6 +1531,370 @@ mod tests {
         Ok(())
     }
 
+    fn rehearsal_error(message: impl Into<String>) -> Error {
+        Error::Knowledge(message.into())
+    }
+
+    fn rehearsal_dsn(database: &str, role: Option<(&str, &str)>) -> Result<String> {
+        let dsn = env::var("TEST_DATABASE_URL").map_err(|_| Error::InvalidInput {
+            field: "TEST_DATABASE_URL".into(),
+            message: "set this to an authorized disposable test database".into(),
+        })?;
+        let mut url = Url::parse(&dsn).map_err(|_| Error::InvalidInput {
+            field: "TEST_DATABASE_URL".into(),
+            message: "expected a PostgreSQL URL".into(),
+        })?;
+        url.set_path(&format!("/{database}"));
+        if let Some((user, password)) = role {
+            url.set_username(user)
+                .map_err(|_| rehearsal_error("could not replace rehearsal role username"))?;
+            url.set_password(Some(password))
+                .map_err(|_| rehearsal_error("could not replace rehearsal role password"))?;
+        }
+        Ok(url.to_string())
+    }
+
+    fn row_json(row: &Row) -> serde_json::Value {
+        let columns = row
+            .columns()
+            .iter()
+            .map(|column| column.name().to_string())
+            .collect::<Vec<_>>();
+        let values = (0..row.len())
+            .map(|index| {
+                if let Ok(value) = row.try_get::<usize, Option<String>>(index) {
+                    return serde_json::json!(value);
+                }
+                if let Ok(value) = row.try_get::<usize, Option<i64>>(index) {
+                    return serde_json::json!(value);
+                }
+                if let Ok(value) = row.try_get::<usize, Option<i32>>(index) {
+                    return serde_json::json!(value);
+                }
+                if let Ok(value) = row.try_get::<usize, Option<bool>>(index) {
+                    return serde_json::json!(value);
+                }
+                serde_json::Value::Null
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"columns": columns, "values": values})
+    }
+
+    fn execute_catalog_report(
+        client: &mut Client,
+        path: &std::path::Path,
+    ) -> Result<serde_json::Value> {
+        let sql = fs::read_to_string(path)?;
+        let mut sections = Vec::new();
+        let mut heading = "unnumbered report section".to_string();
+        let mut statement = String::new();
+        for line in sql.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("\\echo") {
+                heading = rest.trim().trim_matches('\'').to_string();
+                continue;
+            }
+            if trimmed.is_empty()
+                || trimmed.starts_with("\\")
+                || trimmed.eq_ignore_ascii_case("BEGIN READ ONLY;")
+                || trimmed.eq_ignore_ascii_case("ROLLBACK;")
+            {
+                continue;
+            }
+            statement.push_str(line);
+            statement.push('\n');
+            if trimmed.ends_with(';') {
+                let rows = client.query(&statement, &[])?;
+                let values = rows.iter().map(row_json).collect::<Vec<_>>();
+                sections.push(serde_json::json!({
+                    "section": heading,
+                    "row_count": rows.len(),
+                    "rows": values,
+                }));
+                statement.clear();
+            }
+        }
+        if sections.len() != 7 {
+            return Err(rehearsal_error(format!(
+                "catalog report executed {} sections, expected 7",
+                sections.len()
+            )));
+        }
+        Ok(serde_json::Value::Array(sections))
+    }
+
+    fn migration_paths() -> Result<Vec<(i32, String, std::path::PathBuf)>> {
+        let migration_dir =
+            env::var("WEB_POSTGRES_MIGRATIONS_DIR").map_err(|_| Error::InvalidInput {
+                field: "WEB_POSTGRES_MIGRATIONS_DIR".into(),
+                message: "set this to the web repository's postgres_migrations directory".into(),
+            })?;
+        let mut migrations = Vec::new();
+        for entry in fs::read_dir(&migration_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !entry.file_type()?.is_file()
+                || path.extension().and_then(|extension| extension.to_str()) != Some("sql")
+            {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let version = name
+                .split_once('_')
+                .map(|(version, _)| version)
+                .ok_or_else(|| rehearsal_error(format!("invalid migration filename: {name}")))?
+                .parse::<i32>()
+                .map_err(|error| {
+                    rehearsal_error(format!("invalid migration version in {name}: {error}"))
+                })?;
+            migrations.push((version, name, path));
+        }
+        migrations.sort_by_key(|(version, _, _)| *version);
+        if migrations.is_empty() {
+            return Err(rehearsal_error("no PostgreSQL migration SQL files found"));
+        }
+        Ok(migrations)
+    }
+
+    fn run_cutover_database_rehearsal() -> Result<()> {
+        let output = std::path::PathBuf::from(
+            env::var_os("REHEARSAL_OUTPUT_DIR")
+                .ok_or_else(|| rehearsal_error("missing REHEARSAL_OUTPUT_DIR"))?,
+        );
+        fs::create_dir_all(&output)?;
+        let password = env::var("REHEARSAL_ROLE_PASSWORD")
+            .map_err(|_| rehearsal_error("missing REHEARSAL_ROLE_PASSWORD"))?;
+        let admin_dsn = rehearsal_dsn("postgres", None)?;
+        let mut admin = PostgresCatalog::new(&admin_dsn)?.connect()?;
+        admin.query_one("SELECT pg_advisory_lock(8675309)", &[])?;
+
+        let database_exists = admin
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = 'master_control_functions')",
+                &[],
+            )?
+            .get::<usize, bool>(0);
+        let role_exists = admin
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'script_audit_mcp')",
+                &[],
+            )?
+            .get::<usize, bool>(0);
+        if database_exists || role_exists {
+            return Err(rehearsal_error(
+                "rehearsal objects already exist; refusing to mutate them",
+            ));
+        }
+
+        let mut database_created = false;
+        let mut role_created = false;
+        let result = (|| -> Result<()> {
+            admin.batch_execute("CREATE DATABASE master_control_functions")?;
+            database_created = true;
+            let catalog_dsn = rehearsal_dsn("master_control_functions", None)?;
+            let mut catalog = PostgresCatalog::new(&catalog_dsn)?.connect()?;
+            catalog.batch_execute(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )",
+            )?;
+            for (version, name, path) in migration_paths()? {
+                catalog.batch_execute(&fs::read_to_string(path)?)?;
+                catalog.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at)
+                     VALUES ($1, $2, 'rehearsal')",
+                    &[&version, &name],
+                )?;
+            }
+
+            let sql_dir = std::path::PathBuf::from(
+                env::var_os("WEB_SQL_DIR").ok_or_else(|| rehearsal_error("missing WEB_SQL_DIR"))?,
+            );
+            let report =
+                execute_catalog_report(&mut catalog, &sql_dir.join("mcp-catalog-report.sql"))?;
+            fs::write(
+                output.join("catalog-report.json"),
+                serde_json::to_vec_pretty(&report)
+                    .map_err(|error| rehearsal_error(error.to_string()))?,
+            )?;
+
+            let role_sql = fs::read_to_string(sql_dir.join("mcp-readonly-role.sql"))?
+                .replace(":mcp_password", &format!("'{password}'"));
+            catalog.batch_execute(&role_sql)?;
+            role_created = true;
+
+            let readonly_dsn = rehearsal_dsn(
+                "master_control_functions",
+                Some(("script_audit_mcp", &password)),
+            )?;
+            let mut readonly = PostgresCatalog::new(&readonly_dsn)?.connect()?;
+            let views = [
+                "mcp_v1_functions",
+                "mcp_v1_parameter_definitions",
+                "mcp_v1_criteria_definitions",
+                "mcp_v1_parameter_links",
+                "mcp_v1_criteria_links",
+                "mcp_v1_examples",
+                "mcp_v1_script_key_audits",
+                "mcp_v2_function_parameters",
+                "mcp_v2_function_criteria",
+                "mcp_v2_function_examples",
+            ];
+            for view in views {
+                readonly.query(&format!("SELECT * FROM {view} LIMIT 1"), &[])?;
+            }
+            let write_operations = [
+                "INSERT INTO functions (source, interface, name, created_at, updated_at)
+                 VALUES ('REHEARSAL', 'REHEARSAL', 'WRITE', 'x', 'x')",
+                "UPDATE functions SET updated_at = 'write' WHERE source = 'REHEARSAL'",
+                "DELETE FROM functions WHERE source = 'REHEARSAL'",
+            ];
+            for sql in write_operations {
+                match readonly.execute(sql, &[]) {
+                    Ok(_) => {
+                        return Err(rehearsal_error(
+                            "read-only role was able to write functions",
+                        ));
+                    }
+                    Err(error) => {
+                        let write_rejection = error
+                            .as_db_error()
+                            .map(|db_error| {
+                                let code = db_error.code();
+                                code == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
+                                    || code == &postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION
+                            })
+                            .unwrap_or(false);
+                        if !write_rejection {
+                            return Err(rehearsal_error(format!(
+                                "write probe failed for an unrelated reason: {error}"
+                            )));
+                        }
+                    }
+                }
+            }
+            let write_rejected = true;
+            let verification = serde_json::json!({
+                "role": "script_audit_mcp",
+                "database": "master_control_functions",
+                "select_views": views.len(),
+                "write_rejected": write_rejected,
+            });
+            fs::write(
+                output.join("role-verification.json"),
+                serde_json::to_vec_pretty(&verification)
+                    .map_err(|error| rehearsal_error(error.to_string()))?,
+            )?;
+            drop(readonly);
+            drop(catalog);
+            Ok(())
+        })();
+
+        if let Err(error) = result {
+            let mut cleanup_errors = Vec::new();
+            if database_created {
+                if let Err(error) = admin.batch_execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                     WHERE datname = 'master_control_functions' AND pid <> pg_backend_pid()",
+                ) {
+                    cleanup_errors.push(format!("terminate catalog connections: {error}"));
+                }
+                if let Err(error) = admin.batch_execute("DROP DATABASE master_control_functions") {
+                    cleanup_errors.push(format!("drop database: {error}"));
+                }
+            }
+            if role_created && let Err(error) = admin.batch_execute("DROP ROLE script_audit_mcp") {
+                cleanup_errors.push(format!("drop role: {error}"));
+            }
+            let _ = admin.query_one("SELECT pg_advisory_unlock(8675309)", &[]);
+            if !cleanup_errors.is_empty() {
+                return Err(rehearsal_error(format!(
+                    "{error}; cleanup also failed: {}",
+                    cleanup_errors.join("; ")
+                )));
+            }
+            return Err(error);
+        }
+
+        let lifecycle = serde_json::json!({
+            "database_created": database_created,
+            "role_created": role_created,
+        });
+        fs::write(
+            output.join("lifecycle.json"),
+            serde_json::to_vec_pretty(&lifecycle)
+                .map_err(|error| rehearsal_error(error.to_string()))?,
+        )?;
+        let _ = admin.query_one("SELECT pg_advisory_unlock(8675309)", &[]);
+        Ok(())
+    }
+
+    fn cleanup_cutover_database_rehearsal() -> Result<()> {
+        let output = std::path::PathBuf::from(
+            env::var_os("REHEARSAL_OUTPUT_DIR")
+                .ok_or_else(|| rehearsal_error("missing REHEARSAL_OUTPUT_DIR"))?,
+        );
+        let lifecycle_path = output.join("lifecycle.json");
+        let lifecycle: serde_json::Value = serde_json::from_slice(
+            &fs::read(&lifecycle_path)
+                .map_err(|error| rehearsal_error(format!("read lifecycle evidence: {error}")))?,
+        )
+        .map_err(|error| rehearsal_error(format!("invalid lifecycle evidence: {error}")))?;
+        if lifecycle.get("database_created") != Some(&serde_json::json!(true))
+            || lifecycle.get("role_created") != Some(&serde_json::json!(true))
+        {
+            return Err(rehearsal_error(
+                "refusing cleanup without rehearsal-created lifecycle evidence",
+            ));
+        }
+        let admin_dsn = rehearsal_dsn("postgres", None)?;
+        let mut admin = PostgresCatalog::new(&admin_dsn)?.connect()?;
+        admin.batch_execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+             WHERE datname = 'master_control_functions' AND pid <> pg_backend_pid()",
+        )?;
+        admin.batch_execute("DROP DATABASE IF EXISTS master_control_functions")?;
+        admin.batch_execute("DROP ROLE IF EXISTS script_audit_mcp")?;
+        fs::remove_file(lifecycle_path)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "run via deploy/rehearse-cutover.py against a disposable PostgreSQL cluster"]
+    fn postgres_cutover_rehearsal_exact_artifacts() -> Result<()> {
+        for key in [
+            "TEST_DATABASE_URL",
+            "WEB_POSTGRES_MIGRATIONS_DIR",
+            "WEB_SQL_DIR",
+            "REHEARSAL_OUTPUT_DIR",
+            "REHEARSAL_ROLE_PASSWORD",
+        ] {
+            if env::var_os(key).is_none() {
+                return Err(Error::InvalidInput {
+                    field: key.into(),
+                    message: "run this test through deploy/rehearse-cutover.py".into(),
+                });
+            }
+        }
+        run_cutover_database_rehearsal()
+    }
+
+    #[test]
+    #[ignore = "run via deploy/rehearse-cutover.py after MCP evidence collection"]
+    fn postgres_cutover_rehearsal_cleanup() -> Result<()> {
+        for key in ["TEST_DATABASE_URL", "REHEARSAL_OUTPUT_DIR"] {
+            if env::var_os(key).is_none() {
+                return Err(Error::InvalidInput {
+                    field: key.into(),
+                    message: "run this test through deploy/rehearse-cutover.py".into(),
+                });
+            }
+        }
+        cleanup_cutover_database_rehearsal()
+    }
+
     #[test]
     #[ignore = "run via deploy/mcp-parity.py against a disposable test database"]
     fn postgres_readiness_matches_mcp_list_functions() -> Result<()> {

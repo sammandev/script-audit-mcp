@@ -42,6 +42,23 @@ lookup behavior, catalog revision sensitivity, and readiness summary key-gap
 fields. It requires Go, Rust, and Python; never point it at the production
 catalog.
 
+For a disposable production-cutover rehearsal, run:
+
+```bash
+export TEST_DATABASE_URL='<disposable test database URL>'
+python3 deploy/rehearse-cutover.py \
+  --web-repo /path/to/Web_Program_Functions_Database \
+  --output /path/to/rehearsal-evidence
+```
+
+The rehearsal applies the web migrations in the exact disposable
+`master_control_functions` database, executes the web SQL health-report and
+read-only-role artifacts, starts MCP through the `script_audit_mcp` role, runs
+the smoke and parity gates, and writes a redacted evidence bundle. It is
+disposable-only and does not access production; the agent does not access the
+approved host or production database. It does not certify the external manual
+22-case reference matrix.
+
 Example stdio client configuration, replacing the binary path and inheriting its password from a protected launch environment:
 Existing MCP clients must update their command and project-specific database URL variable to the new names shown below.
 
