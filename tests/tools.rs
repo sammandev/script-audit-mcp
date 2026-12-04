@@ -2947,6 +2947,43 @@ async fn mcp_autofix_bundle_previews_only_script_rows() -> Result<()> {
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
+async fn mcp_autofix_bundle_repairs_quotes_fields_and_paths() -> Result<()> {
+    use serde_json::json;
+
+    let mut session = McpSession::start().await?;
+    let main = concat!(
+        "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\n",
+        "OPEN=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|NULL|NULL|100|NEXT|FAIL\n",
+        "RAW=DLLWIFI_TEST|TX_MULTI_VERIFICATION|NULL|NULL|100|NEXT|FAIL\n",
+        "TYPO=\"DLLWIFI_TEST|TX_MULTI_VERIFICATIO|NULL|NULL|100|step_two|next\"\n",
+        "STEP_TWO=\"SSH|OPEN|NULL|NULL|50|NEXT|FAIL\"\n",
+        "WEIRD#Retry2 = \"DLLWIFI_TEST|TX_MULTI_VERIFICATION|NULL|NULL|100|NEXT|FAIL\"\n"
+    );
+    let result = session
+        .call_tool(
+            "autofix_ini_bundle",
+            json!({
+                "files": [{"name": "MAIN_FLOW.ini", "text": main}],
+                "selected_flow": "[TEST FLOW:Normal]", "dialect": "hh5k"
+            }),
+        )
+        .await?;
+    assert_eq!(result["changes"].as_array().map(Vec::len), Some(4));
+    let expected = concat!(
+        "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\n",
+        "OPEN=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|NULL|NULL|100|NEXT|FAIL\"\n",
+        "RAW=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|NULL|NULL|100|NEXT|FAIL\"\n",
+        "TYPO=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|NULL|NULL|100|STEP_TWO|NEXT\"\n",
+        "STEP_TWO=\"SSH|OPEN|NULL|NULL|50|NEXT|FAIL\"\n",
+        "WEIRD#Retry:2 = \"DLLWIFI_TEST|TX_MULTI_VERIFICATION|NULL|NULL|100|NEXT|FAIL\"\n"
+    );
+    assert_eq!(result["corrected_files"][0]["text"], json!(expected));
+    assert!(result["validation"]["status"].is_string());
+    session.finish().await
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
 async fn mcp_autofix_line_previews_unambiguous_dll_device() -> Result<()> {
     use serde_json::json;
 

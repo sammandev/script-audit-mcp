@@ -673,7 +673,7 @@ impl McpServer {
     #[tool(
         title = "Autofix INI Bundle",
         output_schema = output_schema::<rmcp::model::JsonObject>(),
-        description = "Preview unambiguous Script device corrections in supplied INI files and validate the resulting bundle. Never writes or executes scripts.",
+        description = "Preview unambiguous repairs in supplied INI files — quoting, Script device and Function typos, control-token case, branch targets, and malformed #Retry label suffixes — then validate the resulting bundle. Never writes or executes scripts.",
         annotations(read_only_hint = true)
     )]
     pub async fn autofix_ini_bundle(
