@@ -378,7 +378,12 @@ fn occurs(log: &str, indicator: &str) -> bool {
         }
         .is_some_and(|c| c.is_ascii_digit())
     };
-    log.match_indices(indicator).any(|(start, _)| {
+    // Overlapping occurrences count: a rejected one must not hide a clean one that starts inside it.
+    let mut starts = log
+        .char_indices()
+        .map(|(start, _)| start)
+        .filter(|&start| log[start..].starts_with(indicator));
+    starts.any(|start| {
         let (before, after) = (&log[..start], &log[start + indicator.len()..]);
         let joins_before = digit(indicator, false)
             && (digit(before, true)
@@ -922,6 +927,14 @@ mod tests {
         assert_eq!(
             library
                 .match_log(&log("x errcode:201 y"), None, None)?
+                .matches
+                .len(),
+            1
+        );
+        let overlapping = log_library(vec![indicator_guide(1, &["SSH"], &["SENDSTR"], "0 err 0")]);
+        assert_eq!(
+            overlapping
+                .match_log(&log("10 err 0 err 0"), None, None)?
                 .matches
                 .len(),
             1
