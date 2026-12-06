@@ -11909,6 +11909,16 @@ async fn mcp_troubleshooting_tools_return_documented_shapes() -> Result<()> {
         json!({"key": "", "label": "Global", "guides": 1})
     );
 
+    // Every device facet key is searchable, including Global and tags the Function catalog lacks.
+    let global = session
+        .call_tool("search_troubleshooting", json!({"device": ""}))
+        .await?;
+    assert_eq!(ids(&global, "guides"), [5], "{global}");
+    let uncatalogued = session
+        .call_tool("search_troubleshooting", json!({"device": "nope"}))
+        .await?;
+    assert_eq!(ids(&uncatalogued, "guides"), [5], "{uncatalogued}");
+
     let info = session.call_tool("catalog_info", json!({})).await?;
     assert_eq!(info["troubleshooting_contract"], "v2");
     assert_eq!(info["troubleshooting_guides"], 5);
@@ -11916,8 +11926,8 @@ async fn mcp_troubleshooting_tools_return_documented_shapes() -> Result<()> {
     for (name, arguments, code) in [
         (
             "search_troubleshooting",
-            json!({"device": "NOPE"}),
-            "unknown_device",
+            json!({"device": "A|B"}),
+            "invalid_input",
         ),
         (
             "get_troubleshooting_guide",
@@ -12095,7 +12105,8 @@ async fn mcp_diagnose_dut_issue_prompt_grounds_answers_in_guides() -> Result<()>
         "#<id> <title>",
         "matched_indicators",
         "verbatim",
-        "\"valid\"",
+        "validation.status is \"valid\"",
+        "\"not_a_script_line\"",
         "\"context_only\"",
         "candidates to check",
         "reference material",

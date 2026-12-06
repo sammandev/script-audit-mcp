@@ -123,7 +123,7 @@ agent does not access Ubuntu or the production/deployment database.
 | `autofix_ini_bundle` | Same arguments as `validate_ini_bundle`; returns original and corrected files, device changes, and bundle validation |
 | `compare_plan_to_bundle` | `bundle` (the validation arguments), `plan`, explicit `flow_variant` (`normal` or `sampling`); returns sourced coverage, conflicts, blockers, and the shared validation report |
 | `compose_ini_bundle` | `comparison` (plan-comparison arguments), `flow_anchor`, optional `review`, `draft_approval`, `template_pack`, `procedure_templates`, `station_settings`, `report_metadata`; returns a read-only INI draft preview |
-| `search_troubleshooting` | Optional `device`, `function`, `category`, `project`, `text`, `limit` (1-100, default 20), `cursor`; paged troubleshooting guide summaries. Global guides are always included for a device filter |
+| `search_troubleshooting` | Optional `device`, `function`, `category`, `project`, `text`, `limit` (1-100, default 20), `cursor`; paged troubleshooting guide summaries. `device` also accepts any device key from `list_troubleshooting_facets`, including ones the Function catalog does not know. Global guides are always included for a device filter; an empty `device` returns only Global guides |
 | `match_troubleshooting_log` | `log` (up to 1,000,000 bytes), optional `line`, `device`, `function`, `project`, `limit` (1-50, default 10); guides ranked by log indicators found in the log, with `confidence` and the matched indicator lines |
 | `get_troubleshooting_guide` | `id`; the full guide with symptom, root cause, final solution, log indicators, notes, ordered steps with validated script snippets, and related guides |
 | `list_troubleshooting_facets` | None; troubleshooting categories, projects, and devices with guide counts, and the views contract |
@@ -138,7 +138,7 @@ The autofix tools currently correct only missing `DLL` prefixes for an unambiguo
 
 The troubleshooting tools read the guides engineers maintain in the master-control-functions web application, so a connected AI client can diagnose a DUT failure from recorded cases instead of guessing. The server only reads: it never writes guides or feedback, runs a script, or contacts a DUT. Guides are read from the database on every request, so web edits show up immediately.
 
-`match_troubleshooting_log` compares each non-blank line of a guide's normal and debug test logs (its indicators) with the supplied log: case-insensitive, whitespace runs collapsed, digits compared exactly (`ERRCODE:201` never matches `ERRCODE:104`), and indicator lines shorter than 6 characters ignored.
+`match_troubleshooting_log` compares each non-blank line of a guide's normal and debug test logs (its indicators) with the supplied log: case-insensitive, whitespace runs collapsed, digits compared exactly (`ERRCODE:201` never matches `ERRCODE:104`, `ERRCODE:2010`, or `ERRCODE:201.5`), and indicator lines shorter than 6 characters ignored.
 
 | `confidence` | Meaning |
 | --- | --- |

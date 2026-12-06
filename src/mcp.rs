@@ -428,7 +428,7 @@ impl McpServer {
     #[tool(
         title = "Search Troubleshooting Guides",
         output_schema = output_schema::<crate::troubleshooting::SearchPage>(),
-        description = "Find engineer-written troubleshooting guides for DUT test failures. Optional filters: device (Script device or Interface; guides that apply to every device are always included and marked `global`), function, category and project keys (see list_troubleshooting_facets), and text (every word must appear in the title, description, symptom, root cause, final solution, or notes). Returns summaries; call get_troubleshooting_guide for the full guide. limit 1-100 (default 20). Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
+        description = "Find engineer-written troubleshooting guides for DUT test failures. Optional filters: device (Script device, Interface, or a device key from list_troubleshooting_facets; guides that apply to every device are always included and marked `global`, and an empty device returns only those), function, category and project keys (see list_troubleshooting_facets), and text (every word must appear in the title, description, symptom, root cause, final solution, or notes). Returns summaries; call get_troubleshooting_guide for the full guide. limit 1-100 (default 20). Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
         annotations(read_only_hint = true)
     )]
     pub async fn search_troubleshooting(
@@ -437,10 +437,18 @@ impl McpServer {
     ) -> std::result::Result<CallToolResult, ErrorData> {
         self.invoke_catalog(move |catalog| {
             let library = catalog.troubleshooting()?;
-            let interface = match query.device.as_deref() {
+            // Guide device tags are free text: every facet key must be searchable, including
+            // Global (blank) and tags the Function catalog does not know.
+            let interface = match query.device.as_deref().map(str::trim) {
+                Some("") => Some(String::new()),
                 Some(device) => {
-                    let matched = crate::devices::resolve(device, &catalog.interfaces()?)?;
-                    Some(crate::device_target(&matched.script_device)?.1.to_string())
+                    let script_device =
+                        match crate::devices::resolve(device, &catalog.interfaces()?) {
+                            Ok(matched) => matched.script_device,
+                            Err(Error::UnknownDevice { .. }) => device.to_string(),
+                            Err(error) => return Err(error),
+                        };
+                    Some(crate::device_target(&script_device)?.1.to_string())
                 }
                 None => None,
             };
