@@ -123,12 +123,48 @@ agent does not access Ubuntu or the production/deployment database.
 | `autofix_ini_bundle` | Same arguments as `validate_ini_bundle`; returns original and corrected files, device changes, and bundle validation |
 | `compare_plan_to_bundle` | `bundle` (the validation arguments), `plan`, explicit `flow_variant` (`normal` or `sampling`); returns sourced coverage, conflicts, blockers, and the shared validation report |
 | `compose_ini_bundle` | `comparison` (plan-comparison arguments), `flow_anchor`, optional `review`, `draft_approval`, `template_pack`, `procedure_templates`, `station_settings`, `report_metadata`; returns a read-only INI draft preview |
+| `search_troubleshooting` | Optional `device`, `function`, `category`, `project`, `text`, `limit` (1-100, default 20), `cursor`; paged troubleshooting guide summaries. Global guides are always included for a device filter |
+| `match_troubleshooting_log` | `log` (up to 1,000,000 bytes), optional `line`, `device`, `function`, `project`, `limit` (1-50, default 10); guides ranked by log indicators found in the log, with `confidence` and the matched indicator lines |
+| `get_troubleshooting_guide` | `id`; the full guide with symptom, root cause, final solution, log indicators, notes, ordered steps with validated script snippets, and related guides |
+| `list_troubleshooting_facets` | None; troubleshooting categories, projects, and devices with guide counts, and the views contract |
 
 Every tool declares a `title`, `read_only_hint`, and an `outputSchema` that its `structuredContent` satisfies. `initialize` returns server `instructions` describing the discovery workflow.
 
 Prompt and resource listings and resource reads include private, zero-lifetime cache hints, as required by MCP protocol version `2026-07-28`. Clients respecting these hints do not reuse cached catalog-backed resources.
 
 The autofix tools currently correct only missing `DLL` prefixes for an unambiguous Interface and a known Function. Exact built-in devices win, supported DLL mode suffixes are preserved, and other issues remain in validation diagnostics. Previews never write files or execute scripts; a corrected preview can still be invalid or incomplete and requires review.
+
+### Troubleshooting guides
+
+The troubleshooting tools read the guides engineers maintain in the master-control-functions web application, so a connected AI client can diagnose a DUT failure from recorded cases instead of guessing. The server only reads: it never writes guides or feedback, runs a script, or contacts a DUT. Guides are read from the database on every request, so web edits show up immediately.
+
+`match_troubleshooting_log` compares each non-blank line of a guide's normal and debug test logs (its indicators) with the supplied log: case-insensitive, whitespace runs collapsed, digits compared exactly (`ERRCODE:201` never matches `ERRCODE:104`), and indicator lines shorter than 6 characters ignored.
+
+| `confidence` | Meaning |
+| --- | --- |
+| `strong` | An indicator was found and the guide names the failing device |
+| `partial` | An indicator was found |
+| `context_only` | No indicator was found; the guide only shares the device and function. A candidate to check, not a diagnosis |
+
+Global guides (empty device) never count as a device match. An empty result means no guide matches. Matches rank by confidence, then indicator hits, then helpful minus not-helpful votes.
+
+`get_troubleshooting_guide` runs every script line in a step's snippet through `validate_line`. Only lines whose `validation.status` is `valid` should be relayed as usable; prose and commented lines are returned as `not_a_script_line`.
+
+The `diagnose-dut-issue` prompt takes any of `log`, `line`, or `symptom` (plus optional `device`, `function`, `project`) and has the client answer under six headings: What is happening, Symptom, Root cause, Log and script indicators, Step-by-step guide, What to do next. It must cite the guide, quote the matched indicators, and say so when no guide matches.
+
+| Catalog views readable by the server role | Behaviour |
+| --- | --- |
+| `mcp_v2_troubleshooting_*` (web migration 0021) | Full data: multi-device, function, and category tags, projects, feedback counts |
+| only `mcp_v1_troubleshooting_*` | One device, function, and category per guide; no projects (`troubleshooting_projects_unavailable` for a project filter) and no feedback counts |
+| neither, or a SQLite catalog | Troubleshooting tools return `troubleshooting_unavailable`; every other tool is unaffected |
+
+`catalog_info` reports which applies in `troubleshooting_contract`. The server role needs an explicit grant, run once by the database owner after migration 0021:
+
+```sql
+GRANT SELECT ON mcp_v2_troubleshooting_guides, mcp_v2_troubleshooting_steps,
+    mcp_v2_troubleshooting_categories, mcp_v2_troubleshooting_projects
+TO script_audit_mcp;
+```
 
 ### Resources
 
@@ -139,13 +175,14 @@ The autofix tools currently correct only missing `DLL` prefixes for an unambiguo
 | `catalog://functions/{device}/{name}` | Same JSON as `get_function` |
 | `catalog://definitions/{kind}/{name}` | Same JSON as `get_definition`; empty results are resource-not-found |
 | `catalog://examples/{device}/{name}` | Same JSON as `list_examples(device, function)` |
+| `catalog://troubleshooting/guides/{id}` | Same JSON as `get_troubleshooting_guide`; an unknown id is resource-not-found |
 | `docs://script-grammar`, `docs://script-devices`, `docs://ini-bundle-dialects` | Markdown reference from `resources/docs/` |
 
 Catalog resources are `application/json`; segments are percent-decoded. Unknown URIs, devices, or Functions return JSON-RPC `-32002` (resource not found).
 
 ### Prompts
 
-`compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, and `troubleshoot-failing-line` render one user message naming the tools to call in order. Required arguments, unknown arguments, and enumerated choices (`dialect`: `hh5k`/`checker_legacy`; `flow_variant`: `normal`/`sampling`) are enforced with `-32602`.
+`compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, `troubleshoot-failing-line`, and `diagnose-dut-issue` render one user message naming the tools to call in order. Required arguments, unknown arguments, and enumerated choices (`dialect`: `hh5k`/`checker_legacy`; `flow_variant`: `normal`/`sampling`) are enforced with `-32602`.
 
 `device` is the script dispatch token, such as `SSH` or `DLLWIFI_TEST`. Interface names such as `WIFI_TEST` are accepted as aliases by discovery tools when unambiguous (ADR 0009); `compose_line` requires the exact Script device. DLL mode suffixes `#QUICK` and `#PROXY` are preserved. `device_scope` selects knowledge separately; it defaults to the resolved interface. Matching scope overrides Global links by name. On catalogs exposing web migration 0015's `mcp_v2_function_parameters` and `mcp_v2_function_criteria` views, linked definitions resolve to the exact row owned by the selected Function. On older catalogs, definitions resolve at the link's own scope, then Global. Unrelated scopes are excluded.
 

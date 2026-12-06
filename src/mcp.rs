@@ -32,9 +32,11 @@ Recommended order:
 3. `get_function` (or `list_function_fields`, `get_definition`) for parameters, criteria, and Examples; `suggest_criteria` and `list_examples` for patterns.
 4. `compose_line` to build a line, then `validate_line` or `parse_line` to check one. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview. For INI files use `validate_ini_bundle`, `compose_ini_bundle`, and `compare_plan_to_bundle`.
 
+Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log, `search_troubleshooting` finds them by device, function, category, project, or text (`list_troubleshooting_facets` lists the keys), and `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it; when no guide matches, say so instead of guessing a root cause.
+
 Resources: read `docs://script-grammar`, `docs://script-devices`, and `docs://ini-bundle-dialects` for the line and bundle rules. `catalog://` resources (see resources/templates/list) return the same JSON as the matching discovery tools.
 
-Prompts: `compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, and `troubleshoot-failing-line` script these workflows step by step.
+Prompts: `compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, `troubleshoot-failing-line`, and `diagnose-dut-issue` script these workflows step by step.
 
 Errors return `isError: true` with a structured `error.code` (e.g. `unknown_device` with `candidates`); correct the input and retry.";
 

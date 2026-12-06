@@ -3335,7 +3335,8 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             "review-ini-bundle",
             "plan-to-bundle",
             "audit-function-readiness",
-            "troubleshoot-failing-line"
+            "troubleshoot-failing-line",
+            "diagnose-dut-issue"
         ]
     );
     for prompt in &prompts {
@@ -3345,13 +3346,19 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             "{prompt}"
         );
         let arguments = prompt["arguments"].as_array().cloned().unwrap_or_default();
+        // diagnose-dut-issue needs any one of log, line, or symptom instead.
+        let any_of = name == "diagnose-dut-issue";
         assert!(
-            arguments
-                .iter()
-                .any(|argument| argument["required"] == true),
+            any_of
+                || arguments
+                    .iter()
+                    .any(|argument| argument["required"] == true),
             "{name} has no required argument"
         );
         let mut supplied = serde_json::Map::new();
+        if any_of {
+            supplied.insert("log".into(), "ERRCODE:201 wait prompt timeout".into());
+        }
         for argument in &arguments {
             assert!(argument["description"].is_string(), "{name}: {argument}");
             let value = match argument["name"].as_str().unwrap_or_default() {
@@ -11988,4 +11995,155 @@ async fn mcp_troubleshooting_is_unavailable_without_catalog_support() -> Result<
     assert!(info["troubleshooting_contract"].is_null(), "{info}");
     assert_eq!(info["troubleshooting_guides"], 0);
     Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_diagnose_dut_issue_prompt_grounds_answers_in_guides() -> Result<()> {
+    use serde_json::json;
+    let mut session = McpSession::start().await?;
+
+    let listed = session.request("prompts/list", json!({})).await?;
+    let prompt = listed["result"]["prompts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|prompt| prompt["name"] == "diagnose-dut-issue")
+        .cloned()
+        .unwrap_or_default();
+    let arguments = prompt["arguments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|argument| {
+            (
+                argument["name"].as_str().unwrap_or_default().to_string(),
+                argument["required"] == true,
+            )
+        })
+        .collect::<Vec<_>>();
+    let optional = |name: &str| (name.to_string(), false);
+    assert_eq!(
+        arguments,
+        [
+            optional("log"),
+            optional("line"),
+            optional("symptom"),
+            optional("device"),
+            optional("function"),
+            optional("project"),
+        ]
+    );
+
+    for arguments in [json!({}), json!({"device": "SSH"}), json!({"log": "  "})] {
+        let rejected = session
+            .request(
+                "prompts/get",
+                json!({"name": "diagnose-dut-issue", "arguments": arguments}),
+            )
+            .await?;
+        assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+    }
+
+    async fn render(
+        session: &mut McpSession,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<String> {
+        let rendered = session
+            .request("prompts/get", json!({"name": name, "arguments": arguments}))
+            .await?;
+        Ok(rendered["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    let with_log = render(
+        &mut session,
+        "diagnose-dut-issue",
+        json!({"log": "ERRCODE:201 wait prompt timeout", "device": "SSH", "project": "alpha"}),
+    )
+    .await?;
+    let positions = [
+        "`match_troubleshooting_log`",
+        "`search_troubleshooting`",
+        "`get_troubleshooting_guide`",
+    ]
+    .map(|tool| with_log.find(tool));
+    assert!(positions.iter().all(Option::is_some), "{with_log}");
+    assert!(positions.is_sorted(), "{with_log}");
+    for heading in [
+        "What is happening",
+        "Symptom",
+        "Root cause",
+        "Log and script indicators",
+        "Step-by-step guide",
+        "What to do next",
+    ] {
+        assert!(
+            with_log.lines().any(|line| line == format!("## {heading}")),
+            "missing heading {heading}: {with_log}"
+        );
+    }
+    for rule in [
+        "ERRCODE:201 wait prompt timeout",
+        "\"SSH\"",
+        "\"alpha\"",
+        "no troubleshooting guide matches",
+        "Do not present a root cause as known",
+        "#<id> <title>",
+        "matched_indicators",
+        "verbatim",
+        "\"valid\"",
+        "\"context_only\"",
+        "candidates to check",
+        "reference material",
+    ] {
+        assert!(with_log.contains(rule), "missing {rule:?}: {with_log}");
+    }
+
+    let without_log = render(
+        &mut session,
+        "diagnose-dut-issue",
+        json!({"symptom": "DUT never answers", "line": "SSH|OPEN|dut@x|NULL|500"}),
+    )
+    .await?;
+    assert!(
+        !without_log.contains("match_troubleshooting_log"),
+        "{without_log}"
+    );
+    assert!(
+        without_log.contains("1. Call `search_troubleshooting`"),
+        "{without_log}"
+    );
+    assert!(without_log.contains("`validate_line`"), "{without_log}");
+    assert!(without_log.contains("DUT never answers"), "{without_log}");
+
+    let failing_line = render(
+        &mut session,
+        "troubleshoot-failing-line",
+        json!({"line": "SSH|OPEN|dut@x|NULL|500"}),
+    )
+    .await?;
+    assert!(
+        failing_line.contains("`search_troubleshooting`"),
+        "{failing_line}"
+    );
+    assert!(
+        failing_line.contains("diagnose-dut-issue"),
+        "{failing_line}"
+    );
+
+    let instructions = session.initialized["result"]["instructions"]
+        .as_str()
+        .unwrap_or_default();
+    for term in [
+        "match_troubleshooting_log",
+        "get_troubleshooting_guide",
+        "diagnose-dut-issue",
+    ] {
+        assert!(instructions.contains(term), "instructions lack {term}");
+    }
+    session.finish().await
 }
