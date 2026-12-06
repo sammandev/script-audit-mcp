@@ -415,13 +415,10 @@ impl McpServer {
     pub async fn catalog_info(&self) -> std::result::Result<CallToolResult, ErrorData> {
         self.invoke_catalog(|catalog| {
             let mut info = Engine::new(catalog.snapshot()?).catalog_info()?;
-            match catalog.troubleshooting() {
-                Ok(library) => {
-                    info.troubleshooting_contract = Some(library.contract);
-                    info.troubleshooting_guides = library.guides.len() as u64;
-                }
-                Err(Error::TroubleshootingUnavailable) => {}
-                Err(error) => return Err(error),
+            // A troubleshooting read failure must not take catalog identity down with it.
+            if let Ok(library) = catalog.troubleshooting() {
+                info.troubleshooting_contract = Some(library.contract);
+                info.troubleshooting_guides = library.guides.len() as u64;
             }
             Ok(info)
         })
