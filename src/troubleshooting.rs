@@ -366,6 +366,34 @@ fn normalise(text: &str) -> String {
         .join(" ")
 }
 
+/// Whether `indicator` appears in `log` without cutting a number short: `201` is not found in
+/// `2010`, `1201`, or `201.5`.
+fn occurs(log: &str, indicator: &str) -> bool {
+    let digit = |text: &str, last: bool| {
+        let mut chars = text.chars();
+        if last {
+            chars.next_back()
+        } else {
+            chars.next()
+        }
+        .is_some_and(|c| c.is_ascii_digit())
+    };
+    log.match_indices(indicator).any(|(start, _)| {
+        let (before, after) = (&log[..start], &log[start + indicator.len()..]);
+        let joins_before = digit(indicator, false)
+            && (digit(before, true)
+                || before
+                    .strip_suffix('.')
+                    .is_some_and(|rest| digit(rest, true)));
+        let joins_after = digit(indicator, true)
+            && (digit(after, false)
+                || after
+                    .strip_prefix('.')
+                    .is_some_and(|rest| digit(rest, false)));
+        !joins_before && !joins_after
+    })
+}
+
 impl Guide {
     /// `(verbatim, normalised)` indicator lines from the normal and debug logs, without repeats.
     fn indicators(&self) -> Vec<(&str, String)> {
@@ -420,7 +448,7 @@ impl Library {
             let indicators = guide.indicators();
             let matched_indicators = indicators
                 .iter()
-                .filter(|(_, normalised)| log.contains(normalised.as_str()))
+                .filter(|(_, normalised)| occurs(&log, normalised))
                 .map(|(verbatim, _)| verbatim.to_string())
                 .collect::<Vec<_>>();
             let device_match = interface.is_some_and(|interface| {
@@ -898,6 +926,31 @@ mod tests {
                 .len(),
             1
         );
+        // A longer number that merely contains the indicator's number is a different value.
+        for other in [
+            "x ERRCODE:2010 y",
+            "x ERRCODE:201.5",
+            "ERRCODE:2010\nERRCODE:12010",
+        ] {
+            assert!(
+                library
+                    .match_log(&log(other), None, None)?
+                    .matches
+                    .is_empty(),
+                "{other}"
+            );
+        }
+        for same in [
+            "ERRCODE:201",
+            "ERRCODE:2010 then ERRCODE:201.",
+            "ERRCODE:201ms",
+        ] {
+            assert_eq!(
+                library.match_log(&log(same), None, None)?.matches.len(),
+                1,
+                "{same}"
+            );
+        }
         Ok(())
     }
 
