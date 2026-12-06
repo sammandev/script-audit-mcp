@@ -467,20 +467,7 @@ pub(crate) fn fixed_issues(
         }
     }
     match convention {
-        Some(1) => {
-            if request.pass_path.is_some()
-                || request.fail_path.is_some()
-                || request.error_code.is_some()
-            {
-                issues.push(diagnostic(
-                    "flow",
-                    "unexpected_flow",
-                    "convention 1 does not accept flow or error-code fields",
-                    Severity::Error,
-                ));
-            }
-        }
-        Some(2) => {
+        Some(1 | 2) => {
             for (key, value) in [
                 ("pass_path", &request.pass_path),
                 ("fail_path", &request.fail_path),
@@ -624,10 +611,12 @@ pub(crate) fn compose(
         },
         request.timeout.to_string(),
     ];
-    if schema.function.convention == Some(2) {
-        segments.push(request.pass_path.clone().unwrap_or_default());
-        segments.push(request.fail_path.clone().unwrap_or_default());
-        segments.push(request.error_code.clone().unwrap_or_default());
+    segments.push(request.pass_path.clone().unwrap_or_default());
+    segments.push(request.fail_path.clone().unwrap_or_default());
+    if let Some(error_code) = &request.error_code
+        && !error_code.trim().is_empty()
+    {
+        segments.push(error_code.clone());
     }
     Ok(ComposeResult {
         line: segments.join("|"),

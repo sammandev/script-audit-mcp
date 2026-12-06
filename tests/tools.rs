@@ -974,7 +974,7 @@ fn parse_line_splits_fields_and_annotates_definitions() -> Result<()> {
     assert_eq!(criteria.fields[0].value, "5");
     assert_eq!(criteria.fields[0].resolution, FieldResolution::Global);
 
-    let raw = engine.parse_line("SSH|OPEN|DUT@echo|NULL|1", None)?;
+    let raw = engine.parse_line("SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL", None)?;
     assert_eq!(raw.parameters.encoding, PayloadEncoding::Raw);
     assert_eq!(raw.parameters.fields.len(), 1);
     assert_eq!(raw.parameters.fields[0].name, "SESSION_PAYLOAD");
@@ -982,9 +982,10 @@ fn parse_line_splits_fields_and_annotates_definitions() -> Result<()> {
     assert_eq!(raw.parameters.fields[0].resolution, FieldResolution::Scoped);
     assert_eq!(raw.criteria.encoding, PayloadEncoding::Null);
     assert!(raw.criteria.fields.is_empty());
-    assert_eq!(raw.pass_path, None);
+    assert_eq!(raw.pass_path.as_deref(), Some("NEXT"));
+    assert_eq!(raw.fail_path.as_deref(), Some("FAIL"));
 
-    let unknown = engine.parse_line("SSH|NOPE|A=1|NULL|1", None)?;
+    let unknown = engine.parse_line("SSH|NOPE|A=1|NULL|1|NEXT|FAIL", None)?;
     assert_eq!(unknown.function.as_deref(), Some("NOPE"));
     assert_eq!(unknown.interface, None);
     assert_eq!(unknown.parameters.encoding, PayloadEncoding::Unknown);
@@ -1010,7 +1011,7 @@ fn list_examples_filters_by_device_function_and_text_and_pages() -> Result<()> {
         function_source: "BUILT-IN".into(),
         device_name: "SSH".into(),
         function_name: "OPEN".into(),
-        script: "SSH|OPEN|dut@echo|NULL|500".into(),
+        script: "SSH|OPEN|dut@echo|NULL|500|NEXT|FAIL".into(),
         meaning: "Open a DUT session".into(),
     });
     let engine = Engine::new(snapshot);
@@ -1450,17 +1451,6 @@ fn wifi_request() -> ComposeRequest {
 }
 
 #[test]
-fn compose_line_emits_eight_fields_and_preserves_empty_error_code() -> Result<()> {
-    let result = fixture().compose_line(wifi_request())?;
-    assert_eq!(
-        result.line,
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|NEXT|FAIL|"
-    );
-    assert!(result.warnings.is_empty());
-    Ok(())
-}
-
-#[test]
 fn validate_line_checks_eight_fields_without_losing_trailing_empty_field() -> Result<()> {
     let report = fixture().validate_line(
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|NEXT|FAIL|",
@@ -1477,7 +1467,7 @@ fn validate_line_checks_eight_fields_without_losing_trailing_empty_field() -> Re
 fn validate_line_reports_trailing_line_break_without_invalid_timeout() -> Result<()> {
     let engine = fixture();
     for row in [
-        "SSH|OPEN|dut@x|NULL|500",
+        "SSH|OPEN|dut@x|NULL|500|NEXT|FAIL",
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|",
     ] {
         for suffix in ["\r", "\r\n", "\n"] {
@@ -1501,15 +1491,107 @@ fn validate_line_reports_trailing_line_break_without_invalid_timeout() -> Result
 }
 
 #[test]
-fn validate_line_reports_omitted_convention_2_flow_fields_once() -> Result<()> {
-    let report =
-        fixture().validate_line("DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15|NULL|100", None)?;
-    assert_eq!(report.status, ValidationStatus::Invalid);
-    assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
-    let issue = &report.diagnostics[0];
-    assert_eq!(issue.field, "line");
-    assert_eq!(issue.code, "field_count");
-    assert_eq!(issue.message, "convention 2 requires flow fields");
+fn validate_line_rejects_five_and_nine_fields_for_every_convention() -> Result<()> {
+    for line in [
+        "SSH|OPEN|DUT@ls|root#|1000",
+        "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL|ERRCODE:E1|note",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15|NULL|100",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|E001|description",
+    ] {
+        let report = fixture().validate_line(line, None)?;
+        assert_eq!(report.status, ValidationStatus::Invalid, "{line}");
+        assert_eq!(report.segments.join("|"), line);
+        assert_eq!(
+            report.diagnostics.len(),
+            1,
+            "{line}: {:?}",
+            report.diagnostics
+        );
+        let issue = &report.diagnostics[0];
+        assert_eq!(issue.field, "line");
+        assert_eq!(issue.code, "field_count");
+        assert_eq!(
+            issue.message,
+            "expected 7 or 8 pipe-delimited fields: device|function|params|criteria|timeout|pass|fail[|error_code]"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn validate_line_accepts_seven_and_eight_fields_without_warning() -> Result<()> {
+    for line in [
+        "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL",
+        "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL|ERRCODE:E1",
+        "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|ERRCODE:E1",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|",
+    ] {
+        let report = fixture().validate_line(line, None)?;
+        assert_eq!(
+            report.status,
+            ValidationStatus::Valid,
+            "{line}: {:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.segments.join("|"), line);
+        assert!(
+            report.diagnostics.is_empty(),
+            "{line}: {:?}",
+            report.diagnostics
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn compose_requires_flow_targets_for_convention_1() {
+    let mut request = ssh_request("DUT@echo a=b&next", "root#");
+    request.pass_path = None;
+    request.fail_path = None;
+    let Err(script_audit_mcp::Error::Validation(issues)) = fixture().compose_line(request) else {
+        panic!("a convention-1 line without flow targets must not compose");
+    };
+    let actual: Vec<_> = issues
+        .iter()
+        .map(|issue| (issue.field.as_str(), issue.code.as_str()))
+        .collect();
+    assert_eq!(
+        actual,
+        [("pass_path", "required"), ("fail_path", "required")]
+    );
+}
+
+#[test]
+fn compose_writes_seven_fields_or_eight_with_an_error_code() -> Result<()> {
+    let engine = fixture();
+    for (base, prefix) in [
+        (
+            ssh_request("DUT@echo a=b&next", "root#"),
+            "SSH|OPEN|DUT@echo a=b&next|root#|5000|NEXT|FAIL",
+        ),
+        (
+            wifi_request(),
+            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|NEXT|FAIL",
+        ),
+    ] {
+        for (error_code, expected) in [
+            (None, prefix.to_string()),
+            (Some(""), prefix.to_string()),
+            (Some("  "), prefix.to_string()),
+            (Some("ERRCODE:E1"), format!("{prefix}|ERRCODE:E1")),
+        ] {
+            let mut request = base.clone();
+            request.error_code = error_code.map(str::to_string);
+            let result = engine.compose_line(request)?;
+            assert_eq!(result.line, expected);
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            let report = engine.validate_line(&result.line, None)?;
+            assert_eq!(report.status, ValidationStatus::Valid, "{expected}");
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        }
+    }
     Ok(())
 }
 
@@ -1553,7 +1635,7 @@ fn validate_line_reports_timeout_overflow() -> Result<()> {
         ("OPEN", "50\n0", Some("must be positive")),
         ("OPEN", "18446744073709551615", None),
     ] {
-        let line = format!("SSH|{function}|DUT@echo|NULL|{timeout}");
+        let line = format!("SSH|{function}|DUT@echo|NULL|{timeout}|NEXT|FAIL");
         let report = engine.validate_line(&line, None)?;
         assert_eq!(report.segments[4], timeout);
         if let Some(expected_message) = expected_message {
@@ -1605,25 +1687,12 @@ fn catalog_reports_audited_composition_support() -> Result<()> {
 }
 
 #[test]
-fn compose_raw_payload_preserves_shell_characters_and_emits_five_fields() -> Result<()> {
-    let request = ComposeRequest {
-        device: "SSH".into(),
-        function: "OPEN".into(),
-        device_scope: None,
-        params: BTreeMap::from([(
-            "SESSION_PAYLOAD".into(),
-            Value::Single("DUT@echo a=b&next".into()),
-        )]),
-        criteria: CriteriaInput::Raw("root#".into()),
-        param_sections: vec![],
-        criteria_sections: vec![],
-        timeout: 5000,
-        pass_path: None,
-        fail_path: None,
-        error_code: None,
-    };
-    let result = fixture().compose_line(request)?;
-    assert_eq!(result.line, "SSH|OPEN|DUT@echo a=b&next|root#|5000");
+fn compose_raw_payload_preserves_shell_characters_and_emits_seven_fields() -> Result<()> {
+    let result = fixture().compose_line(ssh_request("DUT@echo a=b&next", "root#"))?;
+    assert_eq!(
+        result.line,
+        "SSH|OPEN|DUT@echo a=b&next|root#|5000|NEXT|FAIL"
+    );
     assert_eq!(
         fixture().validate_line(&result.line, None)?.status,
         ValidationStatus::Valid
@@ -1832,31 +1901,11 @@ fn validate_line_accepts_comma_inside_unknown_criterion_reference() -> Result<()
 }
 
 #[test]
-fn historical_widths_preserve_all_fields_and_warn() -> Result<()> {
-    for line in [
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL",
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|E001|description",
-    ] {
-        let report = fixture().validate_line(line, None)?;
-        assert_eq!(report.status, ValidationStatus::Valid);
-        assert_eq!(report.segments.join("|"), line);
-        assert!(
-            report
-                .diagnostics
-                .iter()
-                .any(|issue| issue.code == "historical_width")
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn validation_rejects_duplicate_keys_unknown_functions_and_wrong_width() -> Result<()> {
     for line in [
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15&ANT=2|NULL|20000|NEXT|FAIL|",
         "DLLWIFI_TEST|UNKNOWN|ANT=15|NULL|20000|NEXT|FAIL|",
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15|NULL|20000",
-        "SSH|OPEN|DUT@payload|NULL|5000|NEXT|FAIL|",
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,,2|NULL|20000|NEXT|FAIL|",
     ] {
         assert_eq!(
@@ -1967,8 +2016,8 @@ fn ssh_request(payload: &str, prompt: &str) -> ComposeRequest {
         param_sections: vec![],
         criteria_sections: vec![],
         timeout: 5000,
-        pass_path: None,
-        fail_path: None,
+        pass_path: Some("NEXT".into()),
+        fail_path: Some("FAIL".into()),
         error_code: None,
     }
 }
@@ -1984,7 +2033,7 @@ fn compose_line_rejects_null_for_required_raw_criterion() -> Result<()> {
     let engine = Engine::new(snapshot);
     let mut request = ssh_request("DUT@echo", "NULL");
     request.timeout = 1;
-    let report = engine.validate_line("SSH|OPEN|DUT@echo|NULL|1", None)?;
+    let report = engine.validate_line("SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL", None)?;
     assert_eq!(report.status, ValidationStatus::Invalid);
     assert!(
         report
@@ -2022,7 +2071,7 @@ fn compose_line_rejects_null_for_required_raw_criterion() -> Result<()> {
     }
     let optional = Engine::new(snapshot);
     let result = optional.compose_line(request.clone())?;
-    assert_eq!(result.line, "SSH|OPEN|DUT@echo|NULL|1");
+    assert_eq!(result.line, "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL");
     assert!(result.warnings.is_empty());
     assert_eq!(
         optional.validate_line(&result.line, None)?.status,
@@ -2031,7 +2080,7 @@ fn compose_line_rejects_null_for_required_raw_criterion() -> Result<()> {
 
     request.criteria = map("READY");
     let result = engine.compose_line(request)?;
-    assert_eq!(result.line, "SSH|OPEN|DUT@echo|READY|1");
+    assert_eq!(result.line, "SSH|OPEN|DUT@echo|READY|1|NEXT|FAIL");
     assert!(result.warnings.is_empty());
     assert_eq!(
         engine.validate_line(&result.line, None)?.status,
@@ -2059,10 +2108,13 @@ fn compose_line_rejects_explicit_empty_raw_criteria_without_a_linked_criterion()
         request.criteria = criteria;
         assert_eq!(
             engine.compose_line(request)?.line,
-            "SSH|OPEN|DUT@echo|NULL|5000"
+            "SSH|OPEN|DUT@echo|NULL|5000|NEXT|FAIL"
         );
     }
-    for line in ["SSH|OPEN|DUT@echo|NULL|5000", "SSH|OPEN|DUT@echo||5000"] {
+    for line in [
+        "SSH|OPEN|DUT@echo|NULL|5000|NEXT|FAIL",
+        "SSH|OPEN|DUT@echo||5000|NEXT|FAIL",
+    ] {
         assert_eq!(
             engine.validate_line(line, None)?.status,
             ValidationStatus::Valid
@@ -2091,7 +2143,7 @@ fn compose_line_preserves_null_for_a_named_criterion() -> Result<()> {
     let result = engine.compose_line(request)?;
     assert_eq!(
         result.line,
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=NULL|20000|NEXT|FAIL|"
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=NULL|20000|NEXT|FAIL"
     );
     assert!(result.warnings.is_empty());
     assert_eq!(
@@ -2134,7 +2186,7 @@ fn compose_line_rejects_a_raw_criteria_list_that_emits_only_null() -> Result<()>
         let line = engine.compose_line(request.clone())?.line;
         assert_eq!(
             line,
-            format!("SSH|OPEN|DUT@echo|{}|5000", criteria.join(","))
+            format!("SSH|OPEN|DUT@echo|{}|5000|NEXT|FAIL", criteria.join(","))
         );
         let report = engine.validate_line(&line, None)?;
         assert_eq!(report.status, ValidationStatus::Valid, "{report:?}");
@@ -2155,7 +2207,7 @@ fn bundle_references_are_preserved_in_line_tools() -> Result<()> {
     let result = fixture().compose_line(request)?;
     assert_eq!(
         result.line,
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=*V:2G-ANT#|POWER=*V:*V:Macro-Criteria_BAND#_LIMIT-POWER#|20000|NEXT|FAIL|"
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=*V:2G-ANT#|POWER=*V:*V:Macro-Criteria_BAND#_LIMIT-POWER#|20000|NEXT|FAIL"
     );
     assert!(
         result
@@ -2170,22 +2222,25 @@ fn bundle_references_are_preserved_in_line_tools() -> Result<()> {
     let line = fixture()
         .compose_line(ssh_request("DUT@ls *.txt", "*V:Setting-PROMPT#"))?
         .line;
-    assert_eq!(line, "SSH|OPEN|DUT@ls *.txt|*V:Setting-PROMPT#|5000");
+    assert_eq!(
+        line,
+        "SSH|OPEN|DUT@ls *.txt|*V:Setting-PROMPT#|5000|NEXT|FAIL"
+    );
     for (line, status) in [
         (
-            "SSH|OPEN|DUT@ls *.txt|*V:Setting-PROMPT#|5000",
+            "SSH|OPEN|DUT@ls *.txt|*V:Setting-PROMPT#|5000|NEXT|FAIL",
             ValidationStatus::Valid,
         ),
         (
-            "SSH|OPEN|DUT@echo|*V:Setting-PROMPT|5000",
+            "SSH|OPEN|DUT@echo|*V:Setting-PROMPT|5000|NEXT|FAIL",
             ValidationStatus::Invalid,
         ),
         (
-            "SSH|OPEN|DUT@echo|*X:Setting-PROMPT#|5000",
+            "SSH|OPEN|DUT@echo|*X:Setting-PROMPT#|5000|NEXT|FAIL",
             ValidationStatus::Invalid,
         ),
         (
-            "SSH|OPEN|DUT@echo|*V:*X:A#-B#|5000",
+            "SSH|OPEN|DUT@echo|*V:*X:A#-B#|5000|NEXT|FAIL",
             ValidationStatus::Invalid,
         ),
         (
@@ -2211,7 +2266,7 @@ fn whole_section_references_compose_and_validate() -> Result<()> {
     let result = fixture().compose_line(request)?;
     assert_eq!(
         result.line,
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|*V:2G_TX_SETTING#|*V:LIMITS#&POWER=5dB|20000|NEXT|FAIL|"
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|*V:2G_TX_SETTING#|*V:LIMITS#&POWER=5dB|20000|NEXT|FAIL"
     );
     for code in ["section_reference_unchecked", "required_from_section"] {
         assert!(
@@ -2268,15 +2323,15 @@ fn whole_section_references_compose_and_validate() -> Result<()> {
 fn embedded_references_keep_literal_pattern_checks() -> Result<()> {
     for (line, status) in [
         (
-            "SSH|OPEN|LOAD_SH@*V:Setting-SRCNIC_IP#:0|root#|5000",
+            "SSH|OPEN|LOAD_SH@*V:Setting-SRCNIC_IP#:0|root#|5000|NEXT|FAIL",
             ValidationStatus::Valid,
         ),
         (
-            "SSH|OPEN|*V:Setting-SESSION#@reboot|root#|5000",
+            "SSH|OPEN|*V:Setting-SESSION#@reboot|root#|5000|NEXT|FAIL",
             ValidationStatus::Valid,
         ),
         (
-            "SSH|OPEN|LOAD_SH*V:Setting-SRCNIC_IP#|root#|5000",
+            "SSH|OPEN|LOAD_SH*V:Setting-SRCNIC_IP#|root#|5000|NEXT|FAIL",
             ValidationStatus::Incomplete,
         ),
         (
@@ -2636,7 +2691,7 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
         (
             "validate_line",
             server
-                .validate_line(args(json!({"line": "SSH|OPEN|DUT@echo|NULL|1"}))?)
+                .validate_line(args(json!({"line": "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL"}))?)
                 .await,
         ),
         (
@@ -2654,7 +2709,7 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
         (
             "parse_line",
             server
-                .parse_line(args(json!({"line": "SSH|OPEN|DUT@echo|NULL|1"}))?)
+                .parse_line(args(json!({"line": "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL"}))?)
                 .await,
         ),
     ];
@@ -3021,7 +3076,23 @@ async fn mcp_autofix_line_previews_unambiguous_dll_device() -> Result<()> {
         assert_eq!(result["changed"], false);
     }
 
-    let builtin = "SSH|OPEN|console@payload|NULL|1000";
+    for wrong_width in [
+        "WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000".to_string(),
+        format!("{line}E001|description"),
+    ] {
+        let result = session
+            .call_tool("autofix_line", json!({"line": wrong_width}))
+            .await?;
+        assert_eq!(result["corrected"], wrong_width);
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["validation"]["status"], "invalid");
+        assert_eq!(
+            result["validation"]["diagnostics"][0]["code"],
+            "field_count"
+        );
+    }
+
+    let builtin = "SSH|OPEN|console@payload|NULL|1000|NEXT|FAIL";
     let result = session
         .call_tool("autofix_line", json!({"line": builtin}))
         .await?;
@@ -3364,7 +3435,7 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             let value = match argument["name"].as_str().unwrap_or_default() {
                 "dialect" => "hh5k",
                 "flow_variant" => "sampling",
-                "line" => "SSH|OPEN|ls|OK|1000",
+                "line" => "SSH|OPEN|ls|OK|1000|NEXT|FAIL",
                 "device" => "SSH",
                 other => other,
             };
@@ -9973,7 +10044,7 @@ async fn bundle_catalog_checks_resolved_macro_contexts_static_values_and_raw_pay
     assert_eq!(report["source_files"][0]["text"], raw);
     assert_eq!(
         fixture()
-            .validate_line("SSH|OPEN|DUT@echo a=b&next|root#|5000", None)?
+            .validate_line("SSH|OPEN|DUT@echo a=b&next|root#|5000|NEXT|FAIL", None)?
             .status,
         ValidationStatus::Valid
     );
@@ -11749,7 +11820,7 @@ fn troubleshooting_library() -> script_audit_mcp::troubleshooting::Library {
             step(
                 1,
                 "First",
-                "SSH|OPEN|dut@x|NULL|500\n\n  SSH|NO_SUCH_FUNCTION|x|NULL|1\nCheck the cable\n// SSH|OPEN|x|NULL|1\n# ping | grep ttl\n",
+                "SSH|OPEN|dut@x|NULL|500|NEXT|FAIL\n\n  SSH|NO_SUCH_FUNCTION|x|NULL|1|NEXT|FAIL\nSSH|OPEN|dut@x|NULL|500\nCheck the cable\n// SSH|OPEN|x|NULL|1\n# ping | grep ttl\n",
             ),
         ],
         categories: Vec::new(),
@@ -11784,8 +11855,13 @@ fn troubleshooting_guide_validates_step_snippets() -> Result<()> {
     assert_eq!(
         summary,
         [
-            row("checked", "SSH|OPEN|dut@x|NULL|500", "valid"),
-            row("checked", "SSH|NO_SUCH_FUNCTION|x|NULL|1", "invalid"),
+            row("checked", "SSH|OPEN|dut@x|NULL|500|NEXT|FAIL", "valid"),
+            row(
+                "checked",
+                "SSH|NO_SUCH_FUNCTION|x|NULL|1|NEXT|FAIL",
+                "invalid"
+            ),
+            row("checked", "SSH|OPEN|dut@x|NULL|500", "invalid"),
             row("not_a_script_line", "Check the cable", ""),
             row("not_a_script_line", "// SSH|OPEN|x|NULL|1", ""),
             row("not_a_script_line", "# ping | grep ttl", ""),
@@ -12118,7 +12194,7 @@ async fn mcp_diagnose_dut_issue_prompt_grounds_answers_in_guides() -> Result<()>
     let without_log = render(
         &mut session,
         "diagnose-dut-issue",
-        json!({"symptom": "DUT never answers", "line": "SSH|OPEN|dut@x|NULL|500"}),
+        json!({"symptom": "DUT never answers", "line": "SSH|OPEN|dut@x|NULL|500|NEXT|FAIL"}),
     )
     .await?;
     assert!(
@@ -12135,7 +12211,7 @@ async fn mcp_diagnose_dut_issue_prompt_grounds_answers_in_guides() -> Result<()>
     let failing_line = render(
         &mut session,
         "troubleshoot-failing-line",
-        json!({"line": "SSH|OPEN|dut@x|NULL|500"}),
+        json!({"line": "SSH|OPEN|dut@x|NULL|500|NEXT|FAIL"}),
     )
     .await?;
     assert!(

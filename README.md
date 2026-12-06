@@ -188,7 +188,7 @@ Catalog resources are `application/json`; segments are percent-decoded. Unknown 
 
 `params` uses canonical dictionary names. `SINGLE` takes a string; `MULTIPLE` takes an array of strings. Defaults are not filled automatically. Requiredness comes from the link. Timeout is an explicit positive integer in milliseconds.
 
-Convention 1 emits five fields. Convention 2 emits eight and requires pass/fail targets. An absent error code leaves the final field empty, including its trailing `|`. Error codes are opaque. Validation accepts historical seven/nine-field convention-2 input with warnings and retains every segment.
+Every script line has seven fields, `device|function|params|criteria|timeout|pass|fail`, or eight with an error code. Pass and fail targets are required for every Function. Convention selects only the payload encoding: convention 1 is raw positional values, convention 2 is `KEY=value` pairs. Composition emits seven fields when the error code is absent or blank and eight otherwise. Error codes are opaque. Validation reports any other width, including five and nine fields, as a `field_count` error and retains every segment.
 
 For compatible WiFi metadata, a composition request has this shape:
 
@@ -319,13 +319,13 @@ The third bundle field supplies parameters and the fourth supplies criteria,
 including supported static and per-call substitutions. Audited profiles check
 link-based requiredness, types, cardinality, patterns, and allowed values.
 Definitions never supply missing defaults. Bundle width, timeout, branch, and
-Error code rules remain separate from the five/eight-field single-line contract;
+Error code rules remain separate from the seven/eight-field single-line contract;
 raw SSH payloads retain literal `&` and `=` characters.
 
 Unknown or ambiguous Functions and missing required inputs are errors. Orphan
 links, insufficient definitions, unsupported profiles, and unknown named criteria
 remain explicit incomplete checks. This stricter bundle treatment of unknown
-criteria does not change `validate_line`'s historical warning behavior.
+criteria does not change `validate_line`'s behavior.
 Unresolved reference values cannot establish catalog compatibility. Literal
 assignments and literal elements in supported multiple-value fields are still
 checked, so an unchecked value cannot hide a definite violation elsewhere.

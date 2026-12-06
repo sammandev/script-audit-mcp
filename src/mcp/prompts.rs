@@ -259,8 +259,8 @@ Use the Script Audit tools in this order and do not invent values:
 2. Call `search_catalog` with a `query` built from the goal, or `list_functions` with `device` \"{device}\" and `composable_only` true, to choose a Function.
 3. Call `get_function_readiness` for the chosen Function. Only a \"ready\" Function can be composed as a line; otherwise explain the blockers and stop.
 4. Call `get_function`{scope} for its parameters, criteria, value patterns, and Examples. Call `suggest_criteria` and `list_examples` for typical values.
-5. Ask the user for any required value you cannot source from the goal, the definitions, or an Example. Never apply a default automatically.
-6. Call `compose_line` with `device`, `function`, `params`, `criteria`, and an explicit `timeout` in milliseconds{scope}.
+5. Ask the user for any required value you cannot source from the goal, the definitions, or an Example, including the pass and fail flow targets. Never apply a default automatically.
+6. Call `compose_line` with `device`, `function`, `params`, `criteria`, an explicit `timeout` in milliseconds, `pass_path`, and `fail_path`{scope}. Add `error_code` only when the user gives one.
 7. Call `validate_line` on the result and report the line, its status, and any diagnostics.
 
 The resource docs://script-grammar describes the line grammar."

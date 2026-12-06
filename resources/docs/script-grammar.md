@@ -4,17 +4,17 @@ A Script line is one pipe-delimited Function invocation. The server composes and
 
 ## Fields
 
-| Convention | Shape |
-|---|---|
-| convention 1 | `DEVICE\|FUNCTION\|PARAMETER\|CRITERIA\|TIMEOUT` (five fields) |
-| convention 2 | `DEVICE\|FUNCTION\|PARAMETER\|CRITERIA\|TIMEOUT\|PASS_PATH\|FAIL_PATH\|ERROR_CODE` (eight fields) |
+Every line has seven fields, or eight with an error code:
+
+`DEVICE|FUNCTION|PARAMETER|CRITERIA|TIMEOUT|PASS_PATH|FAIL_PATH[|ERROR_CODE]`
 
 - `DEVICE` is the Script device; see `docs://script-devices`.
 - `FUNCTION` is the Function name on that Script device.
 - `PARAMETER` and `CRITERIA` follow the Function's Grammar profile (below).
 - `TIMEOUT` is an explicit positive integer in milliseconds. `compose_line` never fills a default.
-- Convention 2 needs nonempty `PASS_PATH` and `FAIL_PATH`. `ERROR_CODE` is an opaque token; an absent code is an empty eighth field, so the trailing `|` stays. Flow fields on a convention 1 Function are rejected.
-- `validate_line` also accepts historical seven- and nine-field convention 2 lines with compatibility warnings. Composition emits only five or eight fields.
+- `PASS_PATH` and `FAIL_PATH` are required and nonempty for every Function. `ERROR_CODE` is an optional opaque token; `compose_line` emits seven fields without one and eight with one.
+- Any other width, including five and nine fields, is a `field_count` error in `validate_line`.
+- A Function's convention selects only how `PARAMETER` and `CRITERIA` are encoded: convention 1 is Raw, convention 2 is Named.
 - `|`, CR, and LF are forbidden inside every field. There is no escaping scheme.
 - A line starting with `;` or `//` is a comment; `validate_line` reports it as `commented_line`.
 
