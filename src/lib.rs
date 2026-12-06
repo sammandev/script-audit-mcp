@@ -10,6 +10,7 @@ pub mod model;
 pub mod postgres;
 #[cfg(feature = "legacy-sqlite")]
 pub mod sqlite;
+pub mod troubleshooting;
 
 use std::collections::{BTreeMap, HashMap};
 use std::num::IntErrorKind;
@@ -44,6 +45,12 @@ pub enum Error {
     Knowledge(String),
     #[error("script validation failed")]
     Validation(Vec<Diagnostic>),
+    #[error("this catalog does not expose troubleshooting guides to this server")]
+    TroubleshootingUnavailable,
+    #[error("this catalog's troubleshooting views carry no project assignments")]
+    TroubleshootingProjectsUnavailable,
+    #[error("unknown troubleshooting guide: {id}")]
+    UnknownTroubleshootingGuide { id: i64 },
     #[error("catalog file: {0}")]
     Io(#[from] std::io::Error),
     #[cfg(feature = "database")]
@@ -64,6 +71,9 @@ impl Error {
             Self::UnsupportedGrammar(_) => "unsupported_grammar",
             Self::Knowledge(_) => "knowledge_error",
             Self::Validation(_) => "validation_failed",
+            Self::TroubleshootingUnavailable => "troubleshooting_unavailable",
+            Self::TroubleshootingProjectsUnavailable => "troubleshooting_projects_unavailable",
+            Self::UnknownTroubleshootingGuide { .. } => "unknown_troubleshooting_guide",
             Self::Io(_) => "file_error",
             #[cfg(feature = "database")]
             Self::Database(_) => "database_error",
@@ -123,6 +133,11 @@ pub trait Catalog: Send + Sync {
     /// Like `function_snapshot`, but may omit Examples.
     fn function_snapshot_without_examples(&self, device: &str, name: &str) -> Result<Snapshot> {
         self.function_snapshot(device, name)
+    }
+
+    /// Every Troubleshooting guide with its steps and facet labels.
+    fn troubleshooting(&self) -> Result<troubleshooting::Library> {
+        Err(Error::TroubleshootingUnavailable)
     }
 
     /// Distinct `(source, interface)` pairs, read only after a scoped lookup misses.
