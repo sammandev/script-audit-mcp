@@ -396,7 +396,7 @@ bash deploy/debug.sh
 # Or explicitly include an earlier period:
 bash deploy/debug.sh '30 minutes ago'
 
-# Initialize, discover all 20 tools, check proxy rejections, close the session.
+# Initialize, discover all 24 tools, check proxy rejections, close the session.
 bash deploy/mcp-smoke.sh
 
 # Optional operator-approved tool call; use arguments from its current schema.

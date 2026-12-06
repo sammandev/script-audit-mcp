@@ -17,6 +17,8 @@ EXPECTED_TOOLS = {
     "suggest_criteria", "compose_line", "validate_line", "validate_ini_bundle",
     "autofix_line", "autofix_ini_bundle",
     "compare_plan_to_bundle", "compose_ini_bundle",
+    "search_troubleshooting", "match_troubleshooting_log",
+    "get_troubleshooting_guide", "list_troubleshooting_facets",
 }
 
 

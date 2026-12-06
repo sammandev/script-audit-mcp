@@ -1280,6 +1280,10 @@ pub struct CatalogInfo {
     pub revision_source: String,
     pub server_version: String,
     pub counts: CatalogCounts,
+    /// Troubleshooting views this server reads: `v2`, `v1`, or null when the catalog exposes none.
+    pub troubleshooting_contract: Option<crate::troubleshooting::Contract>,
+    /// Troubleshooting guides available. Not part of `revision`.
+    pub troubleshooting_guides: u64,
 }
 
 impl Engine {
@@ -1344,6 +1348,8 @@ impl Engine {
                     .map(|grammar| grammar.script_keys.len())
                     .sum(),
             },
+            troubleshooting_contract: None,
+            troubleshooting_guides: 0,
         })
     }
 }
