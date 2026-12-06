@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, env, fs, time::Duration};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    ops::{Deref, DerefMut},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres::{
@@ -20,6 +26,43 @@ use crate::{
 pub struct PostgresCatalog {
     config: Config,
     tls: Option<TlsConnector>,
+    idle: Arc<Mutex<Vec<Client>>>,
+}
+
+/// Idle connections kept for the next read. A burst may open more; the surplus is closed.
+const MAX_IDLE_CONNECTIONS: usize = 4;
+
+/// A connection that returns to its catalog's idle set when dropped.
+struct Pooled<'a> {
+    client: Option<Client>,
+    idle: &'a Mutex<Vec<Client>>,
+}
+
+impl Deref for Pooled<'_> {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        // `client` is `Some` until `drop`.
+        self.client.as_ref().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl DerefMut for Pooled<'_> {
+    fn deref_mut(&mut self) -> &mut Client {
+        self.client.as_mut().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl Drop for Pooled<'_> {
+    fn drop(&mut self) {
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = self.client.take()
+            && !client.is_closed()
+            && idle.len() < MAX_IDLE_CONNECTIONS
+        {
+            idle.push(client);
+        }
+    }
 }
 
 impl PostgresCatalog {
@@ -77,7 +120,11 @@ impl PostgresCatalog {
                     .map_err(|error| Error::Knowledge(error.to_string()))?,
             )
         };
-        Ok(Self { config, tls })
+        Ok(Self {
+            config,
+            tls,
+            idle: Arc::default(),
+        })
     }
 
     fn connect(&self) -> Result<Client> {
@@ -85,6 +132,30 @@ impl PostgresCatalog {
             Some(tls) => Ok(self.config.connect(MakeTlsConnector::new(tls.clone()))?),
             None => Ok(self.config.connect(NoTls)?),
         }
+    }
+
+    /// An idle connection that still answers, else a new one. Every read runs in its own
+    /// read-only transaction, so a reused session carries nothing over from the previous read.
+    fn checkout(&self) -> Result<Pooled<'_>> {
+        let client = loop {
+            let candidate = self
+                .idle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop();
+            match candidate {
+                Some(mut client) => {
+                    if client.is_valid(Duration::from_secs(2)).is_ok() {
+                        break client;
+                    }
+                }
+                None => break self.connect()?,
+            }
+        };
+        Ok(Pooled {
+            client: Some(client),
+            idle: &self.idle,
+        })
     }
 }
 
@@ -114,7 +185,7 @@ impl Catalog for PostgresCatalog {
     }
 
     fn interfaces(&self) -> Result<Vec<(String, String)>> {
-        let mut connection = self.connect()?;
+        let mut connection = self.checkout()?;
         let (mut transaction, contract) = read_only(&mut connection)?;
         let prefix = if contract.mcp_v1 { "mcp_v1_" } else { "" };
         let interfaces = rows(
@@ -130,7 +201,7 @@ impl Catalog for PostgresCatalog {
     }
 
     fn troubleshooting(&self) -> Result<Library> {
-        let mut connection = self.connect()?;
+        let mut connection = self.checkout()?;
         let (mut transaction, _) = read_only(&mut connection)?;
         let readable = |transaction: &mut Transaction<'_>, views: &[&str]| -> Result<bool> {
             // `to_regclass` yields NULL for an absent view, which makes the privilege check NULL;
@@ -389,7 +460,7 @@ impl PostgresCatalog {
     }
 
     fn read(&self, scope: SnapshotScope<'_>, examples: Examples) -> Result<Snapshot> {
-        let mut connection = self.connect()?;
+        let mut connection = self.checkout()?;
         let (mut transaction, contract) = read_only(&mut connection)?;
         let prefix = if contract.mcp_v1 { "mcp_v1_" } else { "" };
         let grammar_columns = if contract.mcp_v1 {
@@ -2359,6 +2430,29 @@ mod tests {
         );
         assert!(library.categories.is_empty());
         assert!(library.projects.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_reuse_a_connection_and_replace_a_dead_one() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let backend = |catalog: &PostgresCatalog| -> Result<i32> {
+            Ok(catalog
+                .checkout()?
+                .query_one("SELECT pg_backend_pid()", &[])?
+                .try_get(0)?)
+        };
+        fixture.catalog.interfaces()?;
+        let first = backend(&fixture.catalog)?;
+        fixture.catalog.interfaces()?;
+        assert_eq!(backend(&fixture.catalog.clone())?, first);
+
+        fixture
+            .catalog
+            .connect()?
+            .execute("SELECT pg_terminate_backend($1)", &[&first])?;
+        fixture.catalog.interfaces()?;
+        assert_ne!(backend(&fixture.catalog)?, first);
         Ok(())
     }
 
