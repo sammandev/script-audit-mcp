@@ -2365,9 +2365,9 @@ mod tests {
     fn troubleshooting_is_unavailable_without_views() -> Result<()> {
         let fixture = Fixture::new()?;
 
-        let error = fixture.catalog.troubleshooting().unwrap_err();
+        let code = fixture.catalog.troubleshooting().err().map(|e| e.code());
 
-        assert_eq!(error.code(), "troubleshooting_unavailable");
+        assert_eq!(code, Some("troubleshooting_unavailable"));
         Ok(())
     }
 
@@ -2393,8 +2393,8 @@ mod tests {
             .admin
             .batch_execute(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))?;
         assert_eq!(
-            troubleshooting.unwrap_err().code(),
-            "troubleshooting_unavailable"
+            troubleshooting.err().map(|error| error.code()),
+            Some("troubleshooting_unavailable")
         );
         interfaces?;
         Ok(())
