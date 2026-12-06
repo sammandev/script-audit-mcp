@@ -24,7 +24,7 @@ pub const INSTRUCTIONS: &str = "Read-only knowledge of test-script Functions; co
 Vocabulary:
 - Script device: the first field of a Script line, e.g. `SSH` or `DLLWIFI_TEST`. DLL Functions take a `DLL` prefix; an optional `#MODE` suffix (e.g. `DLLQSPR#QUICK`) selects an execution mode. Discovery tools also accept a bare Interface name as an alias.
 - Device scope: the Device name on definitions, links, and Examples; blank means Global. A scoped definition overrides the Global one. It is not the Script device.
-- Script line: `device|function|params|criteria|timeout` (convention 1) or with `|pass|fail|error_code` flow fields (convention 2). Use `NULL` for no criteria.
+- Script line: `device|function|params|criteria|timeout|pass|fail`, with an optional eighth `error_code` field. Every line has seven or eight fields; any other width is an error. Convention 1 Functions take raw positional values, convention 2 Functions take `KEY=value` pairs. Use `NULL` for no criteria.
 
 Recommended order:
 1. `catalog_info` for the contract and cache revision; `list_devices` and `get_device` to find a Script device.
@@ -674,7 +674,7 @@ impl McpServer {
     #[tool(
         title = "Compose Script Line",
         output_schema = output_schema::<crate::model::ComposeResult>(),
-        description = "Compose a validated five/eight-field script line using an audited profile. SINGLE values are strings and MULTIPLE values are string arrays. This tool never executes scripts.",
+        description = "Compose a validated seven-field script line, or eight with an error code, using an audited profile. Pass and fail targets are required. SINGLE values are strings and MULTIPLE values are string arrays. This tool never executes scripts.",
         annotations(read_only_hint = true)
     )]
     pub async fn compose_line(
@@ -729,7 +729,7 @@ impl McpServer {
     #[tool(
         title = "Validate Script Line",
         output_schema = output_schema::<crate::model::ValidationReport>(),
-        description = "Check a script line against scoped knowledge. Report valid, invalid, or incomplete and preserve original fields; historical seven/nine-field lines warn. Runtime references are never resolved.",
+        description = "Check a script line against scoped knowledge. Report valid, invalid, or incomplete and preserve original fields; a line needs seven or eight fields. Runtime references are never resolved.",
         annotations(read_only_hint = true)
     )]
     pub async fn validate_line(
@@ -1135,7 +1135,7 @@ mod tests {
                 "diagnostics": [{
                     "field": "line",
                     "code": "field_count",
-                    "message": "expected 5, 7, 8, or 9 pipe-delimited fields",
+                    "message": "expected 7 or 8 pipe-delimited fields: device|function|params|criteria|timeout|pass|fail[|error_code]",
                     "severity": "error"
                 }]
             }))
@@ -1148,8 +1148,8 @@ mod tests {
     async fn commented_validate_line_skips_catalog() -> std::result::Result<(), ErrorData> {
         let server = McpServer::new(Arc::new(UnavailableCatalog));
         for line in [
-            ";SSH|OPEN|dut@hello|NULL|500",
-            "  //SSH|OPEN|dut@hello|NULL|500",
+            ";SSH|OPEN|dut@hello|NULL|500|NEXT|FAIL",
+            "  //SSH|OPEN|dut@hello|NULL|500|NEXT|FAIL",
         ] {
             let result = server
                 .validate_line(Parameters(ValidateLineRequest {
@@ -1479,15 +1479,15 @@ mod tests {
                 param_sections: Vec::new(),
                 criteria_sections: Vec::new(),
                 timeout: 1,
-                pass_path: None,
-                fail_path: None,
+                pass_path: Some("NEXT".into()),
+                fail_path: Some("FAIL".into()),
                 error_code: None,
             }))
             .await?;
         assert_ne!(composed.is_error, Some(true), "{composed:?}");
         assert_eq!(
             composed.structured_content.unwrap_or_default()["line"],
-            "SSH|OPEN|DUT@echo|NULL|1"
+            "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL"
         );
 
         // The requested function's own interface is not the device's canonical
@@ -1506,15 +1506,15 @@ mod tests {
                 param_sections: Vec::new(),
                 criteria_sections: Vec::new(),
                 timeout: 1,
-                pass_path: None,
-                fail_path: None,
+                pass_path: Some("NEXT".into()),
+                fail_path: Some("FAIL".into()),
                 error_code: None,
             }))
             .await?;
         assert_ne!(mixed.is_error, Some(true), "{mixed:?}");
         assert_eq!(
             mixed.structured_content.unwrap_or_default()["line"],
-            "SSH|SENDSTR|DUT@echo|NULL|1"
+            "SSH|SENDSTR|DUT@echo|NULL|1|NEXT|FAIL"
         );
         Ok(())
     }
@@ -1684,7 +1684,7 @@ mod tests {
 
         let result = server
             .validate_line(Parameters(ValidateLineRequest {
-                line: format!("{device}|{function}||NULL|1"),
+                line: format!("{device}|{function}||NULL|1|NEXT|FAIL"),
                 device_scope: None,
             }))
             .await?;
@@ -1693,7 +1693,7 @@ mod tests {
             result.structured_content,
             Some(json!({
                 "status": "invalid",
-                "segments": [device, function, "", "NULL", "1"],
+                "segments": [device, function, "", "NULL", "1", "NEXT", "FAIL"],
                 "diagnostics": [
                     { "field": "function", "code": "unsupported_convention",
                       "message": "function convention is missing or unsupported", "severity": "incomplete" },

@@ -269,7 +269,7 @@ impl Engine {
             diagnostics.push(grammar::diagnostic(
                 "line",
                 "field_count",
-                "expected 5, 7, 8, or 9 pipe-delimited fields",
+                "expected 7 or 8 pipe-delimited fields: device|function|params|criteria|timeout|pass|fail[|error_code]",
                 Severity::Error,
             ));
             return Ok(validation_report(line, diagnostics));
@@ -346,28 +346,6 @@ impl Engine {
                 return Ok(validation_report(line, diagnostics));
             }
         };
-        let flow_fields_omitted = schema.function.convention == Some(2) && segments.len() == 5;
-        match schema.function.convention {
-            Some(1) if segments.len() != 5 => diagnostics.push(grammar::diagnostic(
-                "line",
-                "field_count",
-                "convention 1 requires exactly five fields",
-                Severity::Error,
-            )),
-            Some(2) if flow_fields_omitted => diagnostics.push(grammar::diagnostic(
-                "line",
-                "field_count",
-                "convention 2 requires flow fields",
-                Severity::Error,
-            )),
-            Some(2) if matches!(segments.len(), 7 | 9) => diagnostics.push(grammar::diagnostic(
-                "line",
-                "historical_width",
-                "historical convention-2 width accepted without changing fields",
-                Severity::Warning,
-            )),
-            _ => {}
-        }
         if let Some(encoding) = grammar::profile(&schema.function) {
             let named = encoding == grammar::Encoding::Named;
             let (parameters, param_sections) = if named {
@@ -405,13 +383,7 @@ impl Engine {
         }
         match grammar::compose(&schema, &request, timeout_overflowed) {
             Ok(result) => diagnostics.extend(result.warnings),
-            Err(Error::Validation(issues)) => {
-                diagnostics.extend(issues.into_iter().filter(|issue| {
-                    !(flow_fields_omitted
-                        && issue.code == "required"
-                        && matches!(issue.field.as_str(), "pass_path" | "fail_path"))
-                }))
-            }
+            Err(Error::Validation(issues)) => diagnostics.extend(issues),
             Err(error) => diagnostics.push(grammar::diagnostic(
                 "line",
                 "unsupported_grammar",
@@ -825,7 +797,7 @@ fn select_fields(
 }
 
 pub(crate) fn is_supported_line_width(field_count: usize) -> bool {
-    matches!(field_count, 5 | 7 | 8 | 9)
+    matches!(field_count, 7 | 8)
 }
 
 fn validation_report(line: &str, diagnostics: Vec<Diagnostic>) -> ValidationReport {

@@ -1,6 +1,6 @@
 [package]
 name = "script-audit-mcp"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Read-only function knowledge and validated test-script composition over MCP"

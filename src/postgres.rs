@@ -845,7 +845,7 @@ mod tests {
                  INSERT INTO criteria_links (function_source, function_name, name, position)
                  VALUES ('BUILT-IN', 'SENDSTR', 'EXPECTED', 2);
                  INSERT INTO examples (function_source, function_name, script)
-                 VALUES ('BUILT-IN', 'SENDSTR', 'SSH|SENDSTR|payload|NULL|1');
+                 VALUES ('BUILT-IN', 'SENDSTR', 'SSH|SENDSTR|payload|NULL|1|NEXT|FAIL');
                  ALTER TABLE functions RENAME TO functions_data;
                  CREATE FUNCTION require_snapshot_mode() RETURNS TEXT LANGUAGE plpgsql AS $$
                  BEGIN
@@ -1086,7 +1086,7 @@ mod tests {
                 .structured_content
                 .as_ref()
                 .map(|value| &value["examples"][0]["script"]),
-            Some(&serde_json::json!("SSH|SENDSTR|payload|NULL|1"))
+            Some(&serde_json::json!("SSH|SENDSTR|payload|NULL|1|NEXT|FAIL"))
         );
         Ok(())
     }
@@ -1188,7 +1188,10 @@ mod tests {
                 device_scope: None,
             })))
         };
-        for line in ["SSH|SE\0NDSTR|x|NULL|1", "SS\0H|SENDSTR|x|NULL|1"] {
+        for line in [
+            "SSH|SE\0NDSTR|x|NULL|1|NEXT|FAIL",
+            "SS\0H|SENDSTR|x|NULL|1|NEXT|FAIL",
+        ] {
             let result = validate(line).map_err(|error| Error::Knowledge(error.to_string()))?;
             assert_ne!(result.is_error, Some(true));
             let diagnostics = result
@@ -1221,7 +1224,7 @@ mod tests {
             assert_ne!(result.is_error, Some(true), "{result:?}");
             Ok::<_, Error>(result.structured_content)
         };
-        let line = "SSH|SENDSTR|payload|NULL|1";
+        let line = "SSH|SENDSTR|payload|NULL|1|NEXT|FAIL";
         let bundle: crate::bundle::ValidateBundleRequest = serde_json::from_value(serde_json::json!({
             "files": [{"name": "MAIN_FLOW.ini", "text": "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"SSH|SENDSTR|payload|NULL|1|NEXT|FAIL\"\n"}],
             "selected_flow": "[TEST FLOW:Normal]",
@@ -1265,7 +1268,7 @@ mod tests {
             suggestions
                 .as_ref()
                 .map(|value| &value["examples"][0]["script"]),
-            Some(&serde_json::json!("SSH|SENDSTR|payload|NULL|1"))
+            Some(&serde_json::json!("SSH|SENDSTR|payload|NULL|1|NEXT|FAIL"))
         );
         Ok(())
     }
@@ -1311,8 +1314,8 @@ mod tests {
             param_sections: Vec::new(),
             criteria_sections: Vec::new(),
             timeout: 1,
-            pass_path: None,
-            fail_path: None,
+            pass_path: Some("NEXT".into()),
+            fail_path: Some("FAIL".into()),
             error_code: None,
         };
         let engine = crate::Engine::new(fixture.catalog.snapshot()?);
@@ -1322,7 +1325,7 @@ mod tests {
                 .map_err(|error| Error::Knowledge(error.to_string()))?,
         ];
         assert_eq!(expected[0]["coverage"][0]["status"], "matched");
-        assert_eq!(expected[1]["line"], "SSH|SENDSTR|payload|NULL|1");
+        assert_eq!(expected[1]["line"], "SSH|SENDSTR|payload|NULL|1|NEXT|FAIL");
 
         connection.batch_execute("ALTER TABLE examples RENAME TO examples_data")?;
         let actual = runtime.block_on(async {
@@ -1366,7 +1369,7 @@ mod tests {
                  ('BUILT-IN', 'SENDSTR', '', 'EXPECTED', 1),
                  ('DLL', 'TX_MULTI_VERIFICATION', '', 'POWER', 1), ('DLL', 'RX', '', 'PER', 1);
              INSERT INTO examples (function_source, function_name, device_name, script) VALUES
-                 ('BUILT-IN', 'SENDSTR', '', 'SSH|SENDSTR|payload|NULL|1'),
+                 ('BUILT-IN', 'SENDSTR', '', 'SSH|SENDSTR|payload|NULL|1|NEXT|FAIL'),
                  ('DLL', 'TX_MULTI_VERIFICATION', 'IOT', 'DLLIOT|TX_MULTI_VERIFICATION|ANT=1|NULL|1|NULL|NULL|NULL'),
                  ('DLL', 'tx_multi_verification', 'WIFI_TEST', 'DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|NULL|NULL|NULL'),
                  ('DLL', 'RX', '', 'DLLWIFI_TEST|RX|CHANNEL=1|NULL|1|NULL|NULL|NULL');
@@ -1386,11 +1389,11 @@ mod tests {
             (" SSH", "SENDSTR", None),
         ];
         let lines = [
-            "SSH|SENDSTR|payload|NULL|1",
+            "SSH|SENDSTR|payload|NULL|1|NEXT|FAIL",
             "DLLIOT|TX_MULTI_VERIFICATION|ANT=1|POWER=1|1|NULL|NULL|NULL",
-            "SSH|OPEN|DUT|NULL|1",
+            "SSH|OPEN|DUT|NULL|1|NEXT|FAIL",
             "SSH",
-            "; SSH|SENDSTR|payload|NULL|1",
+            "; SSH|SENDSTR|payload|NULL|1|NEXT|FAIL",
         ];
         let outcome = |result: Result<String>| result.unwrap_or_else(|error| error.to_string());
         let assert_lookups_match = |catalog: &PostgresCatalog| -> Result<()> {
