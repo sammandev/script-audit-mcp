@@ -133,10 +133,11 @@ impl Catalog for PostgresCatalog {
         let mut connection = self.connect()?;
         let (mut transaction, _) = read_only(&mut connection)?;
         let readable = |transaction: &mut Transaction<'_>, views: &[&str]| -> Result<bool> {
-            // `to_regclass` yields NULL for an absent view, which makes the privilege check NULL.
+            // `to_regclass` yields NULL for an absent view, which makes the privilege check NULL;
+            // `bool_and` would skip that NULL and accept an incomplete set.
             Ok(transaction
                 .query_one(
-                    "SELECT COALESCE(bool_and(has_table_privilege(to_regclass(view), 'SELECT')), FALSE)
+                    "SELECT COALESCE(bool_and(COALESCE(has_table_privilege(to_regclass(view), 'SELECT'), FALSE)), FALSE)
                      FROM unnest($1::text[]) AS view",
                     &[&views],
                 )?
@@ -2358,6 +2359,22 @@ mod tests {
         );
         assert!(library.categories.is_empty());
         assert!(library.projects.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn troubleshooting_ignores_an_incomplete_view_set() -> Result<()> {
+        use crate::troubleshooting::Contract;
+        let fixture = Fixture::new_web_contract()?;
+        let mut connection = fixture.catalog.connect()?;
+        connection.batch_execute("DROP VIEW mcp_v2_troubleshooting_projects")?;
+
+        assert_eq!(fixture.catalog.troubleshooting()?.contract, Contract::V1);
+
+        connection.batch_execute("DROP VIEW mcp_v1_troubleshooting_steps")?;
+        let code = fixture.catalog.troubleshooting().err().map(|e| e.code());
+
+        assert_eq!(code, Some("troubleshooting_unavailable"));
         Ok(())
     }
 
