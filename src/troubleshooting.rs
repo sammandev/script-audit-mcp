@@ -307,6 +307,157 @@ impl Library {
     }
 }
 
+pub const MAX_LOG_BYTES: usize = 1_000_000;
+const DEFAULT_LOG_LIMIT: u32 = 10;
+const MAX_LOG_LIMIT: u32 = 50;
+/// Shorter indicator lines (`FAIL`, `OK`) match almost any log.
+const MIN_INDICATOR_CHARS: usize = 6;
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogQuery {
+    /// The failing test log excerpt, at most 1,000,000 bytes.
+    pub log: String,
+    /// The Script line that failed. Supplies the device and function when they are not given.
+    pub line: Option<String>,
+    pub device: Option<String>,
+    pub function: Option<String>,
+    /// Project key from `list_troubleshooting_facets`.
+    pub project: Option<String>,
+    /// 1-50, default 10.
+    pub limit: Option<u32>,
+}
+
+/// `strong`: a log indicator matched and the guide is for this device.
+/// `partial`: a log indicator matched. `context_only`: no indicator matched,
+/// the guide is only for the same device and function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    Strong,
+    Partial,
+    ContextOnly,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct LogMatch {
+    #[serde(flatten)]
+    pub guide: GuideSummary,
+    pub confidence: Confidence,
+    /// Guide indicator lines found in the log, verbatim.
+    pub matched_indicators: Vec<String>,
+    /// Usable indicator lines the guide has.
+    pub indicator_count: usize,
+    /// The guide names this device. Global guides do not count.
+    pub device_match: bool,
+    pub function_match: bool,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct LogMatches {
+    pub matches: Vec<LogMatch>,
+}
+
+/// Lowercase with every whitespace run collapsed to one space. Digits are kept as written.
+fn normalise(text: &str) -> String {
+    text.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Guide {
+    /// `(verbatim, normalised)` indicator lines from the normal and debug logs, without repeats.
+    fn indicators(&self) -> Vec<(&str, String)> {
+        let mut indicators = Vec::<(&str, String)>::new();
+        for line in self
+            .test_log_normal
+            .lines()
+            .chain(self.test_log_debug.lines())
+        {
+            let line = line.trim();
+            let normalised = normalise(line);
+            if normalised.chars().count() >= MIN_INDICATOR_CHARS
+                && !indicators.iter().any(|(_, known)| known == &normalised)
+            {
+                indicators.push((line, normalised));
+            }
+        }
+        indicators
+    }
+}
+
+impl Library {
+    /// `interface` and `function` are what the caller resolved from the query's
+    /// line or explicit arguments.
+    pub fn match_log(
+        &self,
+        query: &LogQuery,
+        interface: Option<&str>,
+        function: Option<&str>,
+    ) -> Result<LogMatches> {
+        let invalid = |message: String| Error::InvalidInput {
+            field: "log".into(),
+            message,
+        };
+        if query.log.len() > MAX_LOG_BYTES {
+            return Err(invalid(format!("must be at most {MAX_LOG_BYTES} bytes")));
+        }
+        let log = normalise(&query.log);
+        if log.is_empty() {
+            return Err(invalid("must not be blank".into()));
+        }
+        check_limit(query.limit, MAX_LOG_LIMIT)?;
+        self.require_projects(query.project.as_deref())?;
+
+        let mut matches = Vec::new();
+        for guide in &self.guides {
+            if let Some(project) = query.project.as_deref()
+                && !contains(&guide.project_keys, project.trim())
+            {
+                continue;
+            }
+            let indicators = guide.indicators();
+            let matched_indicators = indicators
+                .iter()
+                .filter(|(_, normalised)| log.contains(normalised.as_str()))
+                .map(|(verbatim, _)| verbatim.to_string())
+                .collect::<Vec<_>>();
+            let device_match = interface.is_some_and(|interface| {
+                !interface.is_empty() && contains(&guide.device_names, interface)
+            });
+            let function_match =
+                function.is_some_and(|function| contains(&guide.function_names, function));
+            let confidence = match (matched_indicators.is_empty(), device_match) {
+                (false, true) => Confidence::Strong,
+                (false, false) => Confidence::Partial,
+                (true, true) if function_match => Confidence::ContextOnly,
+                (true, _) => continue,
+            };
+            matches.push(LogMatch {
+                guide: self.summary(guide),
+                confidence,
+                matched_indicators,
+                indicator_count: indicators.len(),
+                device_match,
+                function_match,
+            });
+        }
+        matches.sort_by_key(|found| {
+            let votes =
+                found.guide.helpful_count.unwrap_or(0) - found.guide.not_helpful_count.unwrap_or(0);
+            (
+                found.confidence,
+                std::cmp::Reverse(found.matched_indicators.len()),
+                std::cmp::Reverse(votes),
+                found.guide.id,
+            )
+        });
+        matches.truncate(query.limit.unwrap_or(DEFAULT_LOG_LIMIT) as usize);
+        Ok(LogMatches { matches })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,5 +699,237 @@ mod tests {
             counts(&facets.projects),
             [row("alpha", "Alpha", 2), row("beta", "Beta", 1)]
         );
+    }
+
+    fn indicator_guide(id: i64, devices: &[&str], functions: &[&str], normal: &str) -> Guide {
+        let mut guide = guide(
+            id,
+            &format!("Guide {id}"),
+            devices,
+            functions,
+            &["connection"],
+        );
+        guide.test_log_normal = normal.into();
+        guide
+    }
+
+    fn log_library(guides: Vec<Guide>) -> Library {
+        Library {
+            guides,
+            steps: Vec::new(),
+            ..library()
+        }
+    }
+
+    fn log(text: &str) -> LogQuery {
+        LogQuery {
+            log: text.into(),
+            ..LogQuery::default()
+        }
+    }
+
+    #[test]
+    fn log_match_returns_matched_indicator_lines_as_evidence() -> Result<()> {
+        let mut guide = indicator_guide(
+            1,
+            &["SSH"],
+            &["SENDSTR"],
+            "ERRCODE:201\n  wait prompt timeout ",
+        );
+        guide.test_log_debug = "wait prompt timeout\n\n".into();
+        let library = log_library(vec![guide]);
+
+        let found = library.match_log(&log("[12:00] Wait  prompt\ttimeout\r\nnext"), None, None)?;
+
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].guide.id, 1);
+        assert_eq!(found.matches[0].matched_indicators, ["wait prompt timeout"]);
+        assert_eq!(found.matches[0].indicator_count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn log_match_ignores_short_indicators() -> Result<()> {
+        let library = log_library(vec![indicator_guide(
+            1,
+            &["SSH"],
+            &["SENDSTR"],
+            "FAIL\n ok  ",
+        )]);
+
+        let found = library.match_log(&log("FAIL FAIL ok FAIL"), None, None)?;
+
+        assert!(found.matches.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn log_match_never_blurs_digits() -> Result<()> {
+        let library = log_library(vec![indicator_guide(
+            1,
+            &["SSH"],
+            &["SENDSTR"],
+            "ERRCODE:201",
+        )]);
+
+        assert!(
+            library
+                .match_log(&log("x ERRCODE:104 y"), None, None)?
+                .matches
+                .is_empty()
+        );
+        assert_eq!(
+            library
+                .match_log(&log("x errcode:201 y"), None, None)?
+                .matches
+                .len(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn log_match_confidence_levels() -> Result<()> {
+        let library = log_library(vec![
+            indicator_guide(1, &["SSH"], &["SENDSTR"], "wait prompt timeout"),
+            indicator_guide(2, &["TELNET"], &["OTHER"], "wait prompt timeout"),
+            indicator_guide(3, &["SSH"], &["SENDSTR"], "unrelated indicator"),
+            indicator_guide(4, &["SSH"], &["OTHER"], "unrelated indicator"),
+            indicator_guide(5, &["TELNET"], &["SENDSTR"], ""),
+        ]);
+
+        let found = library.match_log(&log("wait prompt timeout"), Some("ssh"), Some("sendstr"))?;
+
+        let levels = found
+            .matches
+            .iter()
+            .map(|found| {
+                (
+                    found.guide.id,
+                    found.confidence,
+                    found.device_match,
+                    found.function_match,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            levels,
+            [
+                (1, Confidence::Strong, true, true),
+                (2, Confidence::Partial, false, false),
+                (3, Confidence::ContextOnly, true, true),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn log_match_global_guides_do_not_count_as_device_match() -> Result<()> {
+        let library = log_library(vec![indicator_guide(
+            1,
+            &[""],
+            &["MAIN_FLOW"],
+            "wait prompt timeout",
+        )]);
+
+        let found = library.match_log(&log("wait prompt timeout"), Some("SSH"), None)?;
+
+        assert!(!found.matches[0].device_match);
+        assert!(found.matches[0].guide.global);
+        assert_eq!(found.matches[0].confidence, Confidence::Partial);
+        Ok(())
+    }
+
+    #[test]
+    fn log_match_ranks_by_confidence_then_hits_then_votes() -> Result<()> {
+        let mut liked = indicator_guide(1, &["TELNET"], &["OTHER"], "first indicator");
+        liked.helpful_count = Some(5);
+        let mut disliked = indicator_guide(2, &["TELNET"], &["OTHER"], "first indicator");
+        disliked.not_helpful_count = Some(3);
+        let two_hits = indicator_guide(
+            3,
+            &["TELNET"],
+            &["OTHER"],
+            "first indicator\nsecond indicator",
+        );
+        let strong = indicator_guide(4, &["SSH"], &["OTHER"], "first indicator");
+        let library = log_library(vec![disliked, liked, two_hits, strong]);
+        let query = log("first indicator\nsecond indicator");
+
+        let found = library.match_log(&query, Some("SSH"), None)?;
+        let order = |found: &LogMatches| {
+            found
+                .matches
+                .iter()
+                .map(|found| found.guide.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&found), [4, 3, 1, 2]);
+
+        let limited = library.match_log(
+            &LogQuery {
+                limit: Some(2),
+                ..query
+            },
+            Some("SSH"),
+            None,
+        )?;
+        assert_eq!(order(&limited), [4, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn log_match_filters_by_project() -> Result<()> {
+        let mut alpha = indicator_guide(1, &["SSH"], &["SENDSTR"], "first indicator");
+        alpha.project_keys = vec!["alpha".into()];
+        let mut library = log_library(vec![
+            alpha,
+            indicator_guide(2, &["SSH"], &["SENDSTR"], "first indicator"),
+        ]);
+        let query = LogQuery {
+            project: Some("Alpha".into()),
+            ..log("first indicator")
+        };
+
+        let found = library.match_log(&query, None, None)?;
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].guide.id, 1);
+
+        library.contract = Contract::V1;
+        let code = library
+            .match_log(&query, None, None)
+            .err()
+            .map(|error| error.code());
+        assert_eq!(code, Some("troubleshooting_projects_unavailable"));
+        Ok(())
+    }
+
+    #[test]
+    fn log_match_rejects_empty_and_oversized_logs() {
+        let library = log_library(vec![indicator_guide(
+            1,
+            &["SSH"],
+            &["SENDSTR"],
+            "first indicator",
+        )]);
+        let oversized = "x".repeat(MAX_LOG_BYTES + 1);
+        for text in [" \n\t", oversized.as_str()] {
+            let error = library.match_log(&log(text), None, None).err();
+            assert!(
+                matches!(&error, Some(Error::InvalidInput { field, .. }) if field == "log"),
+                "{error:?}"
+            );
+        }
+        for limit in [0, 51] {
+            let query = LogQuery {
+                limit: Some(limit),
+                ..log("first indicator")
+            };
+            let code = library
+                .match_log(&query, None, None)
+                .err()
+                .map(|error| error.code());
+            assert_eq!(code, Some("invalid_input"));
+        }
     }
 }
