@@ -188,6 +188,16 @@ impl Library {
     }
 
     /// `interface` is the Interface the caller resolved from `query.device`.
+    /// The device tag to filter on for a device the Function catalog does not know: the literal
+    /// when a guide carries it as written (a tag may itself start with `DLL`), else the Interface.
+    pub fn device_tag<'a>(&self, literal: &'a str, interface: &'a str) -> &'a str {
+        let tagged = self
+            .guides
+            .iter()
+            .any(|guide| contains(&guide.device_names, literal));
+        if tagged { literal } else { interface }
+    }
+
     pub fn search(&self, query: &SearchQuery, interface: Option<&str>) -> Result<SearchPage> {
         check_limit(query.limit, MAX_SEARCH_LIMIT)?;
         let window = Window::new(
@@ -699,6 +709,18 @@ mod tests {
 
     fn search(query: SearchQuery, interface: Option<&str>) -> Result<SearchPage> {
         library().search(&query, interface)
+    }
+
+    #[test]
+    fn device_tag_prefers_a_tag_written_like_the_literal() {
+        let library = log_library(vec![indicator_guide(
+            1,
+            &["DLLBENCH"],
+            &["RUN"],
+            "indicator",
+        )]);
+        assert_eq!(library.device_tag("dllbench", "bench"), "dllbench");
+        assert_eq!(library.device_tag("DLLOTHER", "OTHER"), "OTHER");
     }
 
     #[test]

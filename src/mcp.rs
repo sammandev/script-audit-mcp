@@ -441,15 +441,15 @@ impl McpServer {
             // Global (blank) and tags the Function catalog does not know.
             let interface = match query.device.as_deref().map(str::trim) {
                 Some("") => Some(String::new()),
-                Some(device) => {
-                    let script_device =
-                        match crate::devices::resolve(device, &catalog.interfaces()?) {
-                            Ok(matched) => matched.script_device,
-                            Err(Error::UnknownDevice { .. }) => device.to_string(),
-                            Err(error) => return Err(error),
-                        };
-                    Some(crate::device_target(&script_device)?.1.to_string())
-                }
+                Some(device) => Some(
+                    match crate::devices::resolve(device, &catalog.interfaces()?) {
+                        Ok(matched) => crate::device_target(&matched.script_device)?.1.to_string(),
+                        Err(Error::UnknownDevice { .. }) => library
+                            .device_tag(device, crate::device_target(device)?.1)
+                            .to_string(),
+                        Err(error) => return Err(error),
+                    },
+                ),
                 None => None,
             };
             library.search(&query, interface.as_deref())
@@ -488,12 +488,15 @@ impl McpServer {
             // An unknown device does not fail the call; indicators still match.
             let interface = device.and_then(|device| {
                 let interfaces = catalog.interfaces().ok()?;
-                let script_device = crate::devices::resolve(device, &interfaces)
-                    .map(|matched| matched.script_device)
-                    .unwrap_or_else(|_| device.trim().to_string());
-                crate::device_target(&script_device)
-                    .ok()
-                    .map(|(_, interface)| interface.to_string())
+                let device = device.trim();
+                match crate::devices::resolve(device, &interfaces) {
+                    Ok(matched) => crate::device_target(&matched.script_device)
+                        .ok()
+                        .map(|(_, interface)| interface.to_string()),
+                    Err(_) => crate::device_target(device)
+                        .ok()
+                        .map(|(_, interface)| library.device_tag(device, interface).to_string()),
+                }
             });
             library.match_log(&query, interface.as_deref(), function)
         })
