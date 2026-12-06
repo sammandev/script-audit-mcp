@@ -151,6 +151,7 @@ cleanup_staged() {
     fi
 }
 
+# Arguments are passed to the smoke check (rollback passes --restored-release).
 verify_release() {
     local attempt reason listeners='' smoke=''
     for attempt in {1..10}; do
@@ -158,7 +159,7 @@ verify_release() {
             reason='service is not active yet'
         elif ! listeners="$(check_listeners 2>&1)"; then
             reason='listeners are not ready yet'
-        elif ! smoke="$(bash "$DEPLOY_DIR/mcp-smoke.sh" 2>&1)"; then
+        elif ! smoke="$(bash "$DEPLOY_DIR/mcp-smoke.sh" "$@" 2>&1)"; then
             reason='MCP protocol smoke check failed'
         else
             ok "Service is active (verification attempt $attempt/10)."

@@ -35,7 +35,7 @@ run_task() (
     make_backup() { log backup; BACKUP="$BACKUP_ROOT/new-backup"; }
     replace_binary() { log replace; [[ "$scenario" != replace-fails ]]; }
     verify_release() {
-        log verify
+        log "verify${1:+:$1}"
         [[ "$scenario" != smoke-fails ]] || fail "Mock smoke failure."
     }
     bash() { log build; [[ "$scenario" != build-fails ]]; }
@@ -98,7 +98,7 @@ assert_trace 'operator,preflight,lock,is-active,nginx,reload,listeners,build,bac
 echo 'PASS: smoke failure returns failure without automatic rollback'
 
 run_case rollback success /opt/script-audit-mcp/backups/old-backup <<<ROLLBACK
-assert_trace 'operator,preflight,lock,nginx,backup,stop,replace,start,verify,cleanup'
+assert_trace 'operator,preflight,lock,nginx,backup,stop,replace,start,verify:--restored-release,cleanup'
 echo 'PASS: confirmed rollback backs up current binary before stopping'
 
 if run_case rollback success /tmp/not-approved <<<ROLLBACK; then exit 1; fi

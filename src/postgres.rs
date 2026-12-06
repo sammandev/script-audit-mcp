@@ -13,6 +13,7 @@ use crate::{
         AuditedGrammar, Definition, Example, Function, Link, OwnedDefinition, ScriptKeyAudit,
         Snapshot,
     },
+    troubleshooting::{Contract, Guide, Label, Library, Step},
 };
 
 #[derive(Clone)]
@@ -126,6 +127,181 @@ impl Catalog for PostgresCatalog {
         )?;
         transaction.commit()?;
         Ok(interfaces)
+    }
+
+    fn troubleshooting(&self) -> Result<Library> {
+        let mut connection = self.connect()?;
+        let (mut transaction, _) = read_only(&mut connection)?;
+        let readable = |transaction: &mut Transaction<'_>, views: &[&str]| -> Result<bool> {
+            // `to_regclass` yields NULL for an absent view, which makes the privilege check NULL;
+            // `bool_and` would skip that NULL and accept an incomplete set.
+            Ok(transaction
+                .query_one(
+                    "SELECT COALESCE(bool_and(COALESCE(has_table_privilege(to_regclass(view), 'SELECT'), FALSE)), FALSE)
+                     FROM unnest($1::text[]) AS view",
+                    &[&views],
+                )?
+                .try_get(0)?)
+        };
+        let contract = if readable(
+            &mut transaction,
+            &[
+                "mcp_v2_troubleshooting_guides",
+                "mcp_v2_troubleshooting_steps",
+                "mcp_v2_troubleshooting_categories",
+                "mcp_v2_troubleshooting_projects",
+            ],
+        )? {
+            Contract::V2
+        } else if readable(
+            &mut transaction,
+            &[
+                "mcp_v1_troubleshooting_guides",
+                "mcp_v1_troubleshooting_steps",
+            ],
+        )? {
+            Contract::V1
+        } else {
+            return Err(Error::TroubleshootingUnavailable);
+        };
+        let names = |row: &Row, column: &str| -> Result<Vec<String>> {
+            let text: String = row.try_get(column)?;
+            serde_json::from_str(&text).map_err(|error| {
+                Error::Knowledge(format!("troubleshooting guide {column}: {error}"))
+            })
+        };
+        let guides = match contract {
+            Contract::V2 => rows(
+                &mut transaction,
+                "SELECT id::bigint AS id, title, description,
+                        device_names::text AS device_names,
+                        function_names::text AS function_names,
+                        category_keys::text AS category_keys,
+                        project_keys::text AS project_keys,
+                        symptom, root_cause, final_solution, test_log_normal, test_log_debug,
+                        notes, helpful_count::bigint AS helpful_count,
+                        not_helpful_count::bigint AS not_helpful_count,
+                        created_at::text AS created_at, updated_at::text AS updated_at
+                 FROM mcp_v2_troubleshooting_guides ORDER BY id",
+                &[],
+                |row| {
+                    Ok(Guide {
+                        id: row.try_get("id")?,
+                        title: row.try_get("title")?,
+                        description: row.try_get("description")?,
+                        category_keys: names(row, "category_keys")?,
+                        device_names: names(row, "device_names")?,
+                        function_names: names(row, "function_names")?,
+                        project_keys: names(row, "project_keys")?,
+                        symptom: row.try_get("symptom")?,
+                        root_cause: row.try_get("root_cause")?,
+                        final_solution: row.try_get("final_solution")?,
+                        test_log_normal: row.try_get("test_log_normal")?,
+                        test_log_debug: row.try_get("test_log_debug")?,
+                        notes: row.try_get("notes")?,
+                        helpful_count: Some(row.try_get("helpful_count")?),
+                        not_helpful_count: Some(row.try_get("not_helpful_count")?),
+                        created_at: row.try_get("created_at")?,
+                        updated_at: row.try_get("updated_at")?,
+                    })
+                },
+            )?,
+            // `to_jsonb` tolerates v1 views from before a column was added.
+            Contract::V1 => rows(
+                &mut transaction,
+                "SELECT (guide->>'id')::bigint AS id,
+                        COALESCE(guide->>'title', '') AS title,
+                        COALESCE(guide->>'description', '') AS description,
+                        COALESCE(guide->>'category', '') AS category,
+                        COALESCE(guide->>'device_name', '') AS device_name,
+                        COALESCE(guide->>'function_name', '') AS function_name,
+                        COALESCE(guide->>'symptom', '') AS symptom,
+                        COALESCE(guide->>'root_cause', '') AS root_cause,
+                        COALESCE(guide->>'final_solution', '') AS final_solution,
+                        COALESCE(guide->>'test_log_normal', '') AS test_log_normal,
+                        COALESCE(guide->>'test_log_debug', '') AS test_log_debug,
+                        COALESCE(guide->>'notes', '') AS notes,
+                        COALESCE(guide->>'created_at', '') AS created_at,
+                        COALESCE(guide->>'updated_at', '') AS updated_at
+                 FROM (SELECT to_jsonb(v) AS guide FROM mcp_v1_troubleshooting_guides v) guides
+                 ORDER BY 1",
+                &[],
+                |row| {
+                    Ok(Guide {
+                        id: row.try_get("id")?,
+                        title: row.try_get("title")?,
+                        description: row.try_get("description")?,
+                        category_keys: vec![row.try_get("category")?],
+                        device_names: vec![row.try_get("device_name")?],
+                        function_names: vec![row.try_get("function_name")?],
+                        project_keys: Vec::new(),
+                        symptom: row.try_get("symptom")?,
+                        root_cause: row.try_get("root_cause")?,
+                        final_solution: row.try_get("final_solution")?,
+                        test_log_normal: row.try_get("test_log_normal")?,
+                        test_log_debug: row.try_get("test_log_debug")?,
+                        notes: row.try_get("notes")?,
+                        helpful_count: None,
+                        not_helpful_count: None,
+                        created_at: row.try_get("created_at")?,
+                        updated_at: row.try_get("updated_at")?,
+                    })
+                },
+            )?,
+        };
+        let prefix = match contract {
+            Contract::V2 => "mcp_v2_",
+            Contract::V1 => "mcp_v1_",
+        };
+        let steps = rows(
+            &mut transaction,
+            &format!(
+                "SELECT guide_id::bigint AS guide_id, position::bigint AS position, title,
+                        instruction, script_snippet, verification
+                 FROM {prefix}troubleshooting_steps ORDER BY guide_id, position, id"
+            ),
+            &[],
+            |row| {
+                Ok(Step {
+                    guide_id: row.try_get("guide_id")?,
+                    position: row.try_get("position")?,
+                    title: row.try_get("title")?,
+                    instruction: row.try_get("instruction")?,
+                    script_snippet: row.try_get("script_snippet")?,
+                    verification: row.try_get("verification")?,
+                })
+            },
+        )?;
+        let mut labels = |view: &str| -> Result<Vec<Label>> {
+            if contract == Contract::V1 {
+                return Ok(Vec::new());
+            }
+            rows(
+                &mut transaction,
+                &format!(
+                    "SELECT key, label, sort_order::bigint AS sort_order
+                     FROM {view} ORDER BY sort_order, key"
+                ),
+                &[],
+                |row| {
+                    Ok(Label {
+                        key: row.try_get("key")?,
+                        label: row.try_get("label")?,
+                        sort_order: row.try_get("sort_order")?,
+                    })
+                },
+            )
+        };
+        let categories = labels("mcp_v2_troubleshooting_categories")?;
+        let projects = labels("mcp_v2_troubleshooting_projects")?;
+        transaction.commit()?;
+        Ok(Library {
+            contract,
+            guides,
+            steps,
+            categories,
+            projects,
+        })
     }
 }
 
@@ -2049,6 +2225,195 @@ mod tests {
             .catalog_info()?
             .revision;
         assert_ne!(revision_before, revision_after);
+        Ok(())
+    }
+
+    const TROUBLESHOOTING_GUIDES: &str = "
+        INSERT INTO troubleshooting_guides
+            (title, category, device_name, function_name, created_at, updated_at, scope_tags)
+        VALUES ('Fixture tagged', 'measurement', 'WIFI_TEST', 'TX_MULTI_VERIFICATION',
+                'fixture', 'fixture',
+                '{\"device_names\":[\"WIFI_TEST\",\"BT_TEST\"],\"function_names\":[\"TX_MULTI_VERIFICATION\",\"RX_VERIFY\"],\"category_keys\":[\"measurement\",\"production\"]}'),
+               ('Fixture legacy', 'execution', '', 'MAIN_FLOW', 'fixture', 'fixture', '{}');
+        INSERT INTO troubleshooting_steps (guide_id, position, title, instruction)
+        SELECT id, 2, 'Second', 'Do the second thing' FROM troubleshooting_guides
+        WHERE title = 'Fixture tagged';
+        INSERT INTO troubleshooting_steps (guide_id, position, title, instruction)
+        SELECT id, 1, 'First', 'Do the first thing' FROM troubleshooting_guides
+        WHERE title = 'Fixture tagged';
+        INSERT INTO troubleshooting_projects (key, label, sort_order)
+        VALUES ('beta', 'Beta', 9001), ('alpha', 'Alpha', 9002);
+        INSERT INTO troubleshooting_guide_projects (guide_id, project_key)
+        SELECT id, key FROM troubleshooting_guides, troubleshooting_projects
+        WHERE title = 'Fixture tagged' AND key IN ('alpha', 'beta');
+        INSERT INTO troubleshooting_feedback (guide_id, helpful, created_at)
+        SELECT id, helpful, 'fixture' FROM troubleshooting_guides,
+               (VALUES (TRUE), (TRUE), (FALSE)) AS votes(helpful)
+        WHERE title = 'Fixture tagged';";
+
+    const DROP_TROUBLESHOOTING_V2: &str = "
+        DROP VIEW IF EXISTS mcp_v2_troubleshooting_guides, mcp_v2_troubleshooting_steps,
+            mcp_v2_troubleshooting_categories, mcp_v2_troubleshooting_projects";
+
+    fn guide<'a>(
+        library: &'a crate::troubleshooting::Library,
+        title: &str,
+    ) -> &'a crate::troubleshooting::Guide {
+        library
+            .guides
+            .iter()
+            .find(|guide| guide.title == title)
+            .unwrap_or_else(|| panic!("guide {title} missing"))
+    }
+
+    #[test]
+    fn troubleshooting_reads_v2_views_with_scope_projects_and_feedback() -> Result<()> {
+        use crate::troubleshooting::Contract;
+        let fixture = Fixture::new_web_contract()?;
+        let mut connection = fixture.catalog.connect()?;
+        let has_v2: bool = connection
+            .query_one(
+                "SELECT to_regclass('mcp_v2_troubleshooting_guides') IS NOT NULL",
+                &[],
+            )?
+            .try_get(0)?;
+        if !has_v2 {
+            eprintln!("skipped: WEB_POSTGRES_MIGRATIONS_DIR has no migration 0021");
+            return Ok(());
+        }
+        connection.batch_execute(TROUBLESHOOTING_GUIDES)?;
+
+        let library = fixture.catalog.troubleshooting()?;
+
+        assert_eq!(library.contract, Contract::V2);
+        let tagged = guide(&library, "Fixture tagged");
+        assert_eq!(tagged.device_names, ["WIFI_TEST", "BT_TEST"]);
+        assert_eq!(
+            tagged.function_names,
+            ["TX_MULTI_VERIFICATION", "RX_VERIFY"]
+        );
+        assert_eq!(tagged.category_keys, ["measurement", "production"]);
+        assert_eq!(tagged.project_keys, ["alpha", "beta"]);
+        assert_eq!(tagged.helpful_count, Some(2));
+        assert_eq!(tagged.not_helpful_count, Some(1));
+        let legacy = guide(&library, "Fixture legacy");
+        assert_eq!(legacy.device_names, [""]);
+        assert_eq!(legacy.function_names, ["MAIN_FLOW"]);
+        assert_eq!(legacy.category_keys, ["execution"]);
+        assert!(legacy.project_keys.is_empty());
+        assert_eq!(legacy.helpful_count, Some(0));
+        let steps = library
+            .steps
+            .iter()
+            .filter(|step| step.guide_id == tagged.id)
+            .map(|step| (step.position, step.title.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(steps, [(1, "First"), (2, "Second")]);
+        assert!(!library.categories.is_empty());
+        assert!(
+            library
+                .categories
+                .windows(2)
+                .all(|pair| pair[0].sort_order <= pair[1].sort_order)
+        );
+        assert!(
+            library
+                .projects
+                .iter()
+                .any(|project| project.key == "alpha" && project.label == "Alpha")
+        );
+        assert!(
+            library
+                .guides
+                .windows(2)
+                .all(|pair| pair[0].id < pair[1].id)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn troubleshooting_falls_back_to_v1_views() -> Result<()> {
+        use crate::troubleshooting::Contract;
+        let fixture = Fixture::new_web_contract()?;
+        let mut connection = fixture.catalog.connect()?;
+        connection.batch_execute(TROUBLESHOOTING_GUIDES)?;
+        connection.batch_execute(DROP_TROUBLESHOOTING_V2)?;
+
+        let library = fixture.catalog.troubleshooting()?;
+
+        assert_eq!(library.contract, Contract::V1);
+        let tagged = guide(&library, "Fixture tagged");
+        assert_eq!(tagged.device_names, ["WIFI_TEST"]);
+        assert_eq!(tagged.function_names, ["TX_MULTI_VERIFICATION"]);
+        assert_eq!(tagged.category_keys, ["measurement"]);
+        assert!(tagged.project_keys.is_empty());
+        assert_eq!(tagged.helpful_count, None);
+        assert_eq!(tagged.not_helpful_count, None);
+        assert_eq!(
+            library
+                .steps
+                .iter()
+                .filter(|step| step.guide_id == tagged.id)
+                .count(),
+            2
+        );
+        assert!(library.categories.is_empty());
+        assert!(library.projects.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn troubleshooting_ignores_an_incomplete_view_set() -> Result<()> {
+        use crate::troubleshooting::Contract;
+        let fixture = Fixture::new_web_contract()?;
+        let mut connection = fixture.catalog.connect()?;
+        connection.batch_execute("DROP VIEW mcp_v2_troubleshooting_projects")?;
+
+        assert_eq!(fixture.catalog.troubleshooting()?.contract, Contract::V1);
+
+        connection.batch_execute("DROP VIEW mcp_v1_troubleshooting_steps")?;
+        let code = fixture.catalog.troubleshooting().err().map(|e| e.code());
+
+        assert_eq!(code, Some("troubleshooting_unavailable"));
+        Ok(())
+    }
+
+    #[test]
+    fn troubleshooting_is_unavailable_without_views() -> Result<()> {
+        let fixture = Fixture::new()?;
+
+        let code = fixture.catalog.troubleshooting().err().map(|e| e.code());
+
+        assert_eq!(code, Some("troubleshooting_unavailable"));
+        Ok(())
+    }
+
+    #[test]
+    fn troubleshooting_is_unavailable_without_select_privilege() -> Result<()> {
+        let mut fixture = Fixture::new_web_contract()?;
+        let role = format!("{}_reader", fixture.schema);
+        fixture.admin.batch_execute(&format!(
+            "CREATE ROLE {role} NOLOGIN;
+             GRANT USAGE ON SCHEMA {schema} TO {role};
+             GRANT SELECT ON {schema}.mcp_v1_functions TO {role};",
+            schema = fixture.schema
+        ))?;
+        let mut limited = fixture.catalog.clone();
+        limited
+            .config
+            .options(&format!("-c search_path={} -c role={role}", fixture.schema));
+
+        let troubleshooting = limited.troubleshooting().map(|_| ());
+        let interfaces = limited.interfaces().map(|_| ());
+
+        fixture
+            .admin
+            .batch_execute(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))?;
+        assert_eq!(
+            troubleshooting.err().map(|error| error.code()),
+            Some("troubleshooting_unavailable")
+        );
+        interfaces?;
         Ok(())
     }
 

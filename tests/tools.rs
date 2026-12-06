@@ -2337,6 +2337,10 @@ impl script_audit_mcp::Catalog for MemoryCatalog {
     fn snapshot(&self) -> Result<Snapshot> {
         Ok(fixture_snapshot())
     }
+
+    fn troubleshooting(&self) -> Result<script_audit_mcp::troubleshooting::Library> {
+        Ok(troubleshooting_library())
+    }
 }
 
 /// Minimal JSON Schema (2020-12) validator for the keywords schemars emits.
@@ -2543,7 +2547,7 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
     let failed = |error: rmcp::ErrorData| script_audit_mcp::Error::Knowledge(error.to_string());
 
     let tools = McpServer::tool_router().list_all();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 24);
     let mut schemas = BTreeMap::new();
     for tool in &tools {
         assert!(
@@ -3116,6 +3120,7 @@ async fn mcp_catalog_resources_mirror_their_tools() -> Result<()> {
         "catalog://functions/{device}/{name}",
         "catalog://definitions/{kind}/{name}",
         "catalog://examples/{device}/{name}",
+        "catalog://troubleshooting/guides/{id}",
     ] {
         assert!(
             templates
@@ -3143,6 +3148,11 @@ async fn mcp_catalog_resources_mirror_their_tools() -> Result<()> {
     let cases = [
         ("catalog://devices", "list_devices", json!({})),
         ("catalog://info", "catalog_info", json!({})),
+        (
+            "catalog://troubleshooting/guides/1",
+            "get_troubleshooting_guide",
+            json!({"id":1}),
+        ),
         (
             "catalog://devices/SSH",
             "get_device",
@@ -3325,7 +3335,8 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             "review-ini-bundle",
             "plan-to-bundle",
             "audit-function-readiness",
-            "troubleshoot-failing-line"
+            "troubleshoot-failing-line",
+            "diagnose-dut-issue"
         ]
     );
     for prompt in &prompts {
@@ -3335,13 +3346,19 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             "{prompt}"
         );
         let arguments = prompt["arguments"].as_array().cloned().unwrap_or_default();
+        // diagnose-dut-issue needs any one of log, line, or symptom instead.
+        let any_of = name == "diagnose-dut-issue";
         assert!(
-            arguments
-                .iter()
-                .any(|argument| argument["required"] == true),
+            any_of
+                || arguments
+                    .iter()
+                    .any(|argument| argument["required"] == true),
             "{name} has no required argument"
         );
         let mut supplied = serde_json::Map::new();
+        if any_of {
+            supplied.insert("log".into(), "ERRCODE:201 wait prompt timeout".into());
+        }
         for argument in &arguments {
             assert!(argument["description"].is_string(), "{name}: {argument}");
             let value = match argument["name"].as_str().unwrap_or_default() {
@@ -3477,8 +3494,8 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         let listed = receive(&mut input).await?;
         let tools = listed["result"]["tools"].as_array()
             .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing tool discovery result".into()))?;
-        assert_eq!(tools.len(), 20);
-        for name in ["catalog_info", "list_devices", "get_device", "list_function_fields", "get_definition", "find_functions_using", "search_catalog", "list_examples", "parse_line", "list_functions", "get_function", "get_function_readiness", "suggest_criteria", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle"] {
+        assert_eq!(tools.len(), 24);
+        for name in ["catalog_info", "list_devices", "get_device", "list_function_fields", "get_definition", "find_functions_using", "search_catalog", "list_examples", "parse_line", "list_functions", "get_function", "get_function_readiness", "suggest_criteria", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle", "search_troubleshooting", "match_troubleshooting_log", "get_troubleshooting_guide", "list_troubleshooting_facets"] {
             assert!(tools.iter().any(|tool| tool["name"] == name && tool["annotations"]["readOnlyHint"] == true));
         }
         // deploy/update.sh fails release verification when the smoke script's tool set drifts.
@@ -11696,4 +11713,448 @@ mod database {
         assert!(!missing.exists());
         Ok(())
     }
+}
+
+fn troubleshooting_library() -> script_audit_mcp::troubleshooting::Library {
+    use script_audit_mcp::troubleshooting::{Contract, Guide, Library, Step};
+    let guide = |id: i64, title: &str, device: &str| Guide {
+        id,
+        title: title.into(),
+        device_names: vec![device.into()],
+        function_names: vec!["TX_MULTI_VERIFICATION".into()],
+        category_keys: vec!["measurement".into()],
+        ..Guide::default()
+    };
+    let step = |position: i64, title: &str, script_snippet: &str| Step {
+        guide_id: 1,
+        position,
+        title: title.into(),
+        script_snippet: script_snippet.into(),
+        ..Step::default()
+    };
+    Library {
+        contract: Contract::V2,
+        guides: vec![
+            Guide {
+                test_log_normal: "TX power out of range 99".into(),
+                ..guide(1, "TX power out of range", "WIFI_TEST")
+            },
+            guide(2, "Zebra related", "WIFI_TEST"),
+            guide(3, "Alpha related", "WIFI_TEST"),
+            guide(4, "Other device", "SSH"),
+            guide(5, "Global guide", ""),
+        ],
+        steps: vec![
+            step(2, "Second", ""),
+            step(
+                1,
+                "First",
+                "SSH|OPEN|dut@x|NULL|500\n\n  SSH|NO_SUCH_FUNCTION|x|NULL|1\nCheck the cable\n// SSH|OPEN|x|NULL|1\n",
+            ),
+        ],
+        categories: Vec::new(),
+        projects: Vec::new(),
+    }
+}
+
+#[test]
+fn troubleshooting_guide_validates_step_snippets() -> Result<()> {
+    let detail = troubleshooting_library().guide(1, &fixture())?;
+
+    let json = serde_json::to_value(&detail.steps[0].snippet_validation)
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    let summary = json
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            (
+                entry["status"].as_str().unwrap_or_default().to_string(),
+                entry["line"].as_str().unwrap_or_default().to_string(),
+                entry["validation"]["status"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let row = |status: &str, line: &str, validation: &str| {
+        (status.to_string(), line.to_string(), validation.to_string())
+    };
+    assert_eq!(
+        summary,
+        [
+            row("checked", "SSH|OPEN|dut@x|NULL|500", "valid"),
+            row("checked", "SSH|NO_SUCH_FUNCTION|x|NULL|1", "invalid"),
+            row("not_a_script_line", "Check the cable", ""),
+            row("not_a_script_line", "// SSH|OPEN|x|NULL|1", ""),
+        ]
+    );
+    assert!(json[1]["validation"]["diagnostics"][0]["code"].is_string());
+    Ok(())
+}
+
+#[test]
+fn troubleshooting_guide_lists_steps_in_position_order_and_related_guides() -> Result<()> {
+    let detail = troubleshooting_library().guide(1, &fixture())?;
+
+    let steps = detail
+        .steps
+        .iter()
+        .map(|step| step.step.title.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(steps, ["First", "Second"]);
+    assert!(detail.steps[1].snippet_validation.is_empty());
+    let related = detail
+        .related_guides
+        .iter()
+        .map(|guide| (guide.id, guide.title.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(related, [(3, "Alpha related"), (2, "Zebra related")]);
+    assert!(!detail.global);
+    assert!(troubleshooting_library().guide(5, &fixture())?.global);
+    Ok(())
+}
+
+#[test]
+fn troubleshooting_guide_unknown_id_is_a_domain_error() {
+    let code = troubleshooting_library()
+        .guide(99, &fixture())
+        .err()
+        .map(|error| error.code());
+
+    assert_eq!(code, Some("unknown_troubleshooting_guide"));
+}
+
+#[cfg(feature = "mcp")]
+struct NoTroubleshootingCatalog;
+
+#[cfg(feature = "mcp")]
+impl script_audit_mcp::Catalog for NoTroubleshootingCatalog {
+    fn snapshot(&self) -> Result<Snapshot> {
+        Ok(fixture_snapshot())
+    }
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_troubleshooting_tools_return_documented_shapes() -> Result<()> {
+    use serde_json::json;
+    let mut session = McpSession::start().await?;
+    let ids = |value: &serde_json::Value, key: &str| {
+        value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|guide| guide["id"].as_i64())
+            .collect::<Vec<_>>()
+    };
+
+    let found = session
+        .call_tool("search_troubleshooting", json!({"device": "DLLWIFI_TEST"}))
+        .await?;
+    assert_eq!(ids(&found, "guides"), [3, 5, 1, 2], "{found}");
+    assert_eq!(found["guides"][1]["global"], true);
+    // An Interface name is an alias for its only Script device.
+    let alias = session
+        .call_tool(
+            "search_troubleshooting",
+            json!({"device": "wifi_test", "text": "zebra"}),
+        )
+        .await?;
+    assert_eq!(ids(&alias, "guides"), [2], "{alias}");
+
+    let matched = session
+        .call_tool(
+            "match_troubleshooting_log",
+            json!({"log": "12:00 tx POWER out of  range 99\n", "line": "NOPE|X|a|NULL|1"}),
+        )
+        .await?;
+    assert_eq!(ids(&matched, "matches"), [1], "{matched}");
+    assert_eq!(matched["matches"][0]["confidence"], "partial");
+    assert_eq!(
+        matched["matches"][0]["matched_indicators"],
+        json!(["TX power out of range 99"])
+    );
+    let from_line = session
+        .call_tool(
+            "match_troubleshooting_log",
+            json!({
+                "log": "tx power out of range 99",
+                "line": "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|",
+            }),
+        )
+        .await?;
+    assert_eq!(ids(&from_line, "matches"), [1, 2, 3], "{from_line}");
+    assert_eq!(from_line["matches"][0]["confidence"], "strong");
+    assert_eq!(from_line["matches"][1]["confidence"], "context_only");
+
+    let guide = session
+        .call_tool("get_troubleshooting_guide", json!({"id": 1}))
+        .await?;
+    assert_eq!(guide["title"], "TX power out of range");
+    assert_eq!(guide["steps"][0]["title"], "First");
+    assert_eq!(
+        guide["steps"][0]["snippet_validation"][0]["validation"]["status"],
+        "valid"
+    );
+
+    let facets = session
+        .call_tool("list_troubleshooting_facets", json!({}))
+        .await?;
+    assert_eq!(facets["contract"], "v2");
+    assert_eq!(facets["guides"], 5);
+    assert_eq!(
+        facets["devices"][0],
+        json!({"key": "", "label": "Global", "guides": 1})
+    );
+
+    // Every device facet key is searchable, including Global and tags the Function catalog lacks.
+    let global = session
+        .call_tool("search_troubleshooting", json!({"device": ""}))
+        .await?;
+    assert_eq!(ids(&global, "guides"), [5], "{global}");
+    let uncatalogued = session
+        .call_tool("search_troubleshooting", json!({"device": "nope"}))
+        .await?;
+    assert_eq!(ids(&uncatalogued, "guides"), [5], "{uncatalogued}");
+
+    let info = session.call_tool("catalog_info", json!({})).await?;
+    assert_eq!(info["troubleshooting_contract"], "v2");
+    assert_eq!(info["troubleshooting_guides"], 5);
+
+    for (name, arguments, code) in [
+        (
+            "search_troubleshooting",
+            json!({"device": "A|B"}),
+            "invalid_input",
+        ),
+        (
+            "get_troubleshooting_guide",
+            json!({"id": 99}),
+            "unknown_troubleshooting_guide",
+        ),
+        (
+            "match_troubleshooting_log",
+            json!({"log": " "}),
+            "invalid_input",
+        ),
+    ] {
+        let response = session
+            .request("tools/call", json!({"name": name, "arguments": arguments}))
+            .await?;
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert_eq!(
+            response["result"]["structuredContent"]["error"]["code"], code,
+            "{response}"
+        );
+    }
+    for uri in [
+        "catalog://troubleshooting/guides/99",
+        "catalog://troubleshooting/guides/abc",
+    ] {
+        let response = session
+            .request("resources/read", json!({"uri": uri}))
+            .await?;
+        assert_eq!(response["error"]["code"], -32002, "{response}");
+    }
+    session.finish().await
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_troubleshooting_is_unavailable_without_catalog_support() -> Result<()> {
+    use rmcp::handler::server::wrapper::Parameters;
+    use script_audit_mcp::mcp::McpServer;
+    use serde_json::json;
+    let failed = |error: rmcp::ErrorData| script_audit_mcp::Error::Knowledge(error.to_string());
+    let parse = |error: serde_json::Error| script_audit_mcp::Error::Knowledge(error.to_string());
+    let server = McpServer::new(std::sync::Arc::new(NoTroubleshootingCatalog));
+
+    let results = [
+        server
+            .search_troubleshooting(Parameters(
+                serde_json::from_value(json!({})).map_err(parse)?,
+            ))
+            .await,
+        server
+            .match_troubleshooting_log(Parameters(
+                serde_json::from_value(json!({"log": "some failing log"})).map_err(parse)?,
+            ))
+            .await,
+        server
+            .get_troubleshooting_guide(Parameters(
+                serde_json::from_value(json!({"id": 1})).map_err(parse)?,
+            ))
+            .await,
+        server.list_troubleshooting_facets().await,
+    ];
+    for result in results {
+        let result = result.map_err(failed)?;
+        assert_eq!(result.is_error, Some(true));
+        let body = result.structured_content.unwrap_or_default();
+        assert_eq!(
+            body["error"]["code"], "troubleshooting_unavailable",
+            "{body}"
+        );
+    }
+
+    let info = server.catalog_info().await.map_err(failed)?;
+    assert_ne!(info.is_error, Some(true));
+    let info = info.structured_content.unwrap_or_default();
+    assert!(info["troubleshooting_contract"].is_null(), "{info}");
+    assert_eq!(info["troubleshooting_guides"], 0);
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_diagnose_dut_issue_prompt_grounds_answers_in_guides() -> Result<()> {
+    use serde_json::json;
+    let mut session = McpSession::start().await?;
+
+    let listed = session.request("prompts/list", json!({})).await?;
+    let prompt = listed["result"]["prompts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|prompt| prompt["name"] == "diagnose-dut-issue")
+        .cloned()
+        .unwrap_or_default();
+    let arguments = prompt["arguments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|argument| {
+            (
+                argument["name"].as_str().unwrap_or_default().to_string(),
+                argument["required"] == true,
+            )
+        })
+        .collect::<Vec<_>>();
+    let optional = |name: &str| (name.to_string(), false);
+    assert_eq!(
+        arguments,
+        [
+            optional("log"),
+            optional("line"),
+            optional("symptom"),
+            optional("device"),
+            optional("function"),
+            optional("project"),
+        ]
+    );
+
+    for arguments in [json!({}), json!({"device": "SSH"}), json!({"log": "  "})] {
+        let rejected = session
+            .request(
+                "prompts/get",
+                json!({"name": "diagnose-dut-issue", "arguments": arguments}),
+            )
+            .await?;
+        assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+    }
+
+    async fn render(
+        session: &mut McpSession,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<String> {
+        let rendered = session
+            .request("prompts/get", json!({"name": name, "arguments": arguments}))
+            .await?;
+        Ok(rendered["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    let with_log = render(
+        &mut session,
+        "diagnose-dut-issue",
+        json!({"log": "ERRCODE:201 wait prompt timeout", "device": "SSH", "project": "alpha"}),
+    )
+    .await?;
+    let positions = [
+        "`match_troubleshooting_log`",
+        "`search_troubleshooting`",
+        "`get_troubleshooting_guide`",
+    ]
+    .map(|tool| with_log.find(tool));
+    assert!(positions.iter().all(Option::is_some), "{with_log}");
+    assert!(positions.is_sorted(), "{with_log}");
+    for heading in [
+        "What is happening",
+        "Symptom",
+        "Root cause",
+        "Log and script indicators",
+        "Step-by-step guide",
+        "What to do next",
+    ] {
+        assert!(
+            with_log.lines().any(|line| line == format!("## {heading}")),
+            "missing heading {heading}: {with_log}"
+        );
+    }
+    for rule in [
+        "ERRCODE:201 wait prompt timeout",
+        "\"SSH\"",
+        "\"alpha\"",
+        "no troubleshooting guide matches",
+        "Do not present a root cause as known",
+        "#<id> <title>",
+        "matched_indicators",
+        "verbatim",
+        "validation.status is \"valid\"",
+        "\"not_a_script_line\"",
+        "\"context_only\"",
+        "candidates to check",
+        "reference material",
+    ] {
+        assert!(with_log.contains(rule), "missing {rule:?}: {with_log}");
+    }
+
+    let without_log = render(
+        &mut session,
+        "diagnose-dut-issue",
+        json!({"symptom": "DUT never answers", "line": "SSH|OPEN|dut@x|NULL|500"}),
+    )
+    .await?;
+    assert!(
+        !without_log.contains("match_troubleshooting_log"),
+        "{without_log}"
+    );
+    assert!(
+        without_log.contains("1. Call `search_troubleshooting`"),
+        "{without_log}"
+    );
+    assert!(without_log.contains("`validate_line`"), "{without_log}");
+    assert!(without_log.contains("DUT never answers"), "{without_log}");
+
+    let failing_line = render(
+        &mut session,
+        "troubleshoot-failing-line",
+        json!({"line": "SSH|OPEN|dut@x|NULL|500"}),
+    )
+    .await?;
+    assert!(
+        failing_line.contains("`search_troubleshooting`"),
+        "{failing_line}"
+    );
+    assert!(
+        failing_line.contains("diagnose-dut-issue"),
+        "{failing_line}"
+    );
+
+    let instructions = session.initialized["result"]["instructions"]
+        .as_str()
+        .unwrap_or_default();
+    for term in [
+        "match_troubleshooting_log",
+        "get_troubleshooting_guide",
+        "diagnose-dut-issue",
+    ] {
+        assert!(instructions.contains(term), "instructions lack {term}");
+    }
+    session.finish().await
 }

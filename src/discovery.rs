@@ -979,13 +979,17 @@ impl Engine {
 }
 
 /// Offset paging with opaque cursors. Clients must treat cursors as opaque (MCP pagination).
-struct Window {
+pub(crate) struct Window {
     offset: usize,
     limit: Option<usize>,
 }
 
 impl Window {
-    fn new(cursor: Option<&str>, limit: Option<u32>, default: Option<u32>) -> Result<Self> {
+    pub(crate) fn new(
+        cursor: Option<&str>,
+        limit: Option<u32>,
+        default: Option<u32>,
+    ) -> Result<Self> {
         if let Some(limit) = limit
             && !(1..=MAX_PAGE_SIZE).contains(&limit)
         {
@@ -1007,7 +1011,7 @@ impl Window {
         })
     }
 
-    fn apply<Row>(&self, mut rows: Vec<Row>) -> (Vec<Row>, Option<String>) {
+    pub(crate) fn apply<Row>(&self, mut rows: Vec<Row>) -> (Vec<Row>, Option<String>) {
         let end = self
             .limit
             .map_or(rows.len(), |limit| self.offset.saturating_add(limit))
@@ -1276,6 +1280,10 @@ pub struct CatalogInfo {
     pub revision_source: String,
     pub server_version: String,
     pub counts: CatalogCounts,
+    /// Troubleshooting views this server reads: `v2`, `v1`, or null when the catalog exposes none.
+    pub troubleshooting_contract: Option<crate::troubleshooting::Contract>,
+    /// Troubleshooting guides available. Not part of `revision`.
+    pub troubleshooting_guides: u64,
 }
 
 impl Engine {
@@ -1340,6 +1348,8 @@ impl Engine {
                     .map(|grammar| grammar.script_keys.len())
                     .sum(),
             },
+            troubleshooting_contract: None,
+            troubleshooting_guides: 0,
         })
     }
 }

@@ -8,7 +8,8 @@ use rmcp::{
 };
 
 use super::{
-    DefinitionRequest, GetDeviceRequest, GetFunctionRequest, ListFunctionsRequest, McpServer,
+    DefinitionRequest, GetDeviceRequest, GetFunctionRequest, GetTroubleshootingGuideRequest,
+    ListFunctionsRequest, McpServer,
 };
 use crate::discovery::{ExampleQuery, FieldKind};
 
@@ -96,6 +97,12 @@ pub(super) fn templates() -> Vec<ResourceTemplate> {
             "Function Examples",
             "Stored Examples for one Function (first page); the list_examples result.",
         ),
+        (
+            "catalog://troubleshooting/guides/{id}",
+            "troubleshooting-guide",
+            "Troubleshooting Guide",
+            "One troubleshooting guide with its symptom, root cause, final solution, log indicators, and ordered steps with checked script snippets; the get_troubleshooting_guide result.",
+        ),
     ]
     .into_iter()
     .map(|(uri_template, name, title, description)| {
@@ -115,6 +122,7 @@ enum Route {
     Function(String, String),
     Definition(FieldKind, String),
     Examples(String, String),
+    TroubleshootingGuide(i64),
 }
 
 fn route(uri: &str) -> Option<Route> {
@@ -139,6 +147,9 @@ fn route(uri: &str) -> Option<Route> {
             Route::Definition(serde_json::from_value(kind.into()).ok()?, name)
         }
         ("examples", Some(device), Some(name)) => Route::Examples(device, name),
+        ("troubleshooting", Some(kind), Some(id)) if kind == "guides" => {
+            Route::TroubleshootingGuide(id.parse().ok()?)
+        }
         _ => return None,
     };
     segments.next().is_none().then_some(route)
@@ -217,6 +228,11 @@ pub(super) async fn read(server: &McpServer, uri: &str) -> Result<ReadResourceRe
                 }))
                 .await?
         }
+        Route::TroubleshootingGuide(id) => {
+            server
+                .get_troubleshooting_guide(Parameters(GetTroubleshootingGuideRequest { id }))
+                .await?
+        }
     };
     let body = structured(result, &not_found)?;
     // get_definition answers an unknown name with an empty list; as a resource it does not exist.
@@ -248,7 +264,10 @@ fn structured(
     let error = body["error"].clone();
     let message = error["message"].as_str().unwrap_or_default().to_string();
     Err(match error["code"].as_str().unwrap_or_default() {
-        "unknown_device" | "unknown_function" | "invalid_input" => not_found(Some(error)),
+        "unknown_device"
+        | "unknown_function"
+        | "invalid_input"
+        | "unknown_troubleshooting_guide" => not_found(Some(error)),
         "knowledge_error" | "file_error" | "database_error" => {
             ErrorData::internal_error(message, Some(error))
         }
