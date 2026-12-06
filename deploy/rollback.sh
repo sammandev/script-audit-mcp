@@ -44,7 +44,8 @@ sudo systemctl start "$SERVICE"
 ok "Service $SERVICE started."
 
 step 'Verify release'
-verify_release
+# The restored binary may predate tools this checkout's smoke list expects.
+verify_release --restored-release
 
 result SUCCESS 'Rollback installed and verified.'
 detail Restored "$SELECTED"

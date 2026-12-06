@@ -99,7 +99,9 @@ class Client:
         return body
 
 
-def check(client: Client, tool: str | None, arguments: dict[str, Any]) -> None:
+def check(
+    client: Client, tool: str | None, arguments: dict[str, Any], restored_release: bool = False,
+) -> None:
     print(f"[INFO] Target: {client.url}")
     try:
         initialized = rpc_result(client.post({
@@ -133,7 +135,18 @@ def check(client: Client, tool: str | None, arguments: dict[str, Any]) -> None:
         ):
             raise ValueError("tools/list returned an invalid tool list.")
         names = {item["name"] for item in tools}
-        if names != EXPECTED_TOOLS or len(tools) != len(EXPECTED_TOOLS):
+        if restored_release:
+            # A rolled-back binary predates this checkout: it may lack newer tools, never add any.
+            unexpected = sorted(names - EXPECTED_TOOLS)
+            if not names or len(tools) != len(names) or unexpected:
+                raise ValueError(
+                    f"Tool discovery is not valid for a restored release "
+                    f"(received {len(tools)}, {len(names)} distinct; "
+                    f"unexpected: {', '.join(unexpected) or 'none'})."
+                )
+            print(f"[ OK ] Tool discovery: {len(names)} tools served by the restored release "
+                  f"(this checkout expects {len(EXPECTED_TOOLS)}).")
+        elif names != EXPECTED_TOOLS or len(tools) != len(EXPECTED_TOOLS):
             missing = sorted(EXPECTED_TOOLS - names)
             unexpected = sorted(names - EXPECTED_TOOLS)
             raise ValueError(
@@ -141,7 +154,8 @@ def check(client: Client, tool: str | None, arguments: dict[str, Any]) -> None:
                 f"(received {len(tools)}; missing: {', '.join(missing) or 'none'}; "
                 f"unexpected: {', '.join(unexpected) or 'none'})."
             )
-        print(f"[ OK ] Tool discovery: all {len(EXPECTED_TOOLS)} expected tools are present.")
+        else:
+            print(f"[ OK ] Tool discovery: all {len(EXPECTED_TOOLS)} expected tools are present.")
         print(f"       {', '.join(sorted(names))}")
         if tool:
             result = rpc_result(client.post({
@@ -178,6 +192,8 @@ def main() -> int:
     parser.add_argument("--url", default="http://10.176.2.139:39064/mcp")
     parser.add_argument("--tool", choices=sorted(EXPECTED_TOOLS))
     parser.add_argument("--arguments", default="{}", help="JSON object for the optional tool call")
+    parser.add_argument("--restored-release", action="store_true",
+                        help="after a rollback: accept an older subset of the expected tools")
     options = parser.parse_args()
     try:
         arguments = json.loads(options.arguments)
@@ -185,7 +201,7 @@ def main() -> int:
             raise ValueError("--arguments must be a JSON object.")
         if options.arguments != "{}" and not options.tool:
             raise ValueError("--arguments requires --tool.")
-        check(Client(options.url), options.tool, arguments)
+        check(Client(options.url), options.tool, arguments, options.restored_release)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         # Do not include curl stderr or response bodies that may expose connection details.
         print(f"ERROR: {type(error).__name__}: {error}" if isinstance(error, ValueError)

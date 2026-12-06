@@ -100,8 +100,11 @@ sudo() {
         return 1
     fi
 }
-bash() { echo '[ OK ] mocked smoke check'; }
+bash() { echo "[ OK ] mocked smoke check${2:+ $2}"; }
 sleep() { :; }
+[[ "$(verify_release --restored-release 2>&1)" == *'mocked smoke check --restored-release'* ]]
+echo 'PASS: release verification forwards smoke options'
+: >"$SS_CALLS"
 output="$(verify_release 2>&1)"
 rm -f -- "$SS_CALLS"
 unset -f bash sleep

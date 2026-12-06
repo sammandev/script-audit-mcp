@@ -104,6 +104,26 @@ class SmokeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "24 expected tools"):
             self.run_check(client)
 
+    def test_restored_release_may_serve_an_older_tool_set(self):
+        client = FakeClient()
+        client.tools = client.tools[:20]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            smoke.check(client, None, {}, restored_release=True)
+        self.assertIn("20 tools served by the restored release", output.getvalue())
+        # Proxy rejection is still checked after tool discovery.
+        self.assertEqual(sum(call[0] == "GET" for call in client.calls), 2)
+
+    def test_restored_release_still_rejects_broken_discovery(self):
+        for tools in ([], [{"name": "catalog_info"}] * 2, [{"name": "not_a_known_tool"}]):
+            with self.subTest(tools=tools):
+                client = FakeClient()
+                client.tools = tools
+                with self.assertRaisesRegex(ValueError, "restored release"):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        smoke.check(client, None, {}, restored_release=True)
+                self.assertEqual(client.calls[-1][0], "DELETE")
+
     def test_bad_notification_status(self):
         client = FakeClient()
         client.notify_status = 200

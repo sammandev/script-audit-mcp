@@ -443,7 +443,10 @@ Post-restart verification retries up to ten times, two seconds apart. Each HTTP
 request has a 20-second timeout. It verifies the exact listener addresses,
 JSON-RPC initialization, negotiated protocol version, initialization notification,
 all 24 tool names (`EXPECTED_TOOLS` in `mcp_smoke.py`; `cargo test` fails if it
-drifts from the server's `tools/list`), and untrusted Host/Origin rejection. Smoke sessions are
+drifts from the server's `tools/list`), and untrusted Host/Origin rejection. After a rollback the
+restored binary may be older than this checkout, so `rollback.sh` runs the same checks with
+`--restored-release`: tool discovery must return a non-empty, duplicate-free subset of the
+expected names. Smoke sessions are
 terminated even after a check failure. Optional tool calls print their results
 and fail on MCP tool errors, but do not certify validation semantics, draft
 approval, or hardware behavior. Review tool results locally before sharing;
