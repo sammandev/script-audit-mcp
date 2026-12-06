@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: catalog_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d catalog_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Disposable service container; the tests create and drop their own databases.
+      TEST_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/catalog_ci?sslmode=disable
+      WEB_POSTGRES_MIGRATIONS_DIR: ${{ github.workspace }}/web/backend/internal/db/postgres_migrations
+    steps:
+      - uses: actions/checkout@v4
+      # The PostgreSQL tests apply the web application's migrations to build the catalog contract.
+      - uses: actions/checkout@v4
+        with:
+          repository: sammandev/master-control-functions
+          path: web
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --no-fail-fast
+
+  deploy-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s deploy/tests -p 'test_*.py'
+      - run: bash deploy/tests/workflow.test.sh
+      - run: bash deploy/tests/operations.test.sh
