@@ -148,7 +148,7 @@ The troubleshooting tools read the guides engineers maintain in the master-contr
 
 Global guides (empty device) never count as a device match. An empty result means no guide matches. Matches rank by confidence, then indicator hits, then helpful minus not-helpful votes.
 
-`get_troubleshooting_guide` runs every script line in a step's snippet through `validate_line`. Only lines whose `validation.status` is `valid` should be relayed as usable; prose and commented lines are returned as `not_a_script_line`.
+`get_troubleshooting_guide` runs every script line in a step's snippet through `validate_line`. Only lines whose `validation.status` is `valid` should be relayed as usable; prose, commented lines and `#` notes are returned as `not_a_script_line`.
 
 The `diagnose-dut-issue` prompt takes any of `log`, `line`, or `symptom` (plus optional `device`, `function`, `project`) and has the client answer under six headings: What is happening, Symptom, Root cause, Log and script indicators, Step-by-step guide, What to do next. It must cite the guide, quote the matched indicators, and say so when no guide matches.
 

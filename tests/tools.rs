@@ -11749,7 +11749,7 @@ fn troubleshooting_library() -> script_audit_mcp::troubleshooting::Library {
             step(
                 1,
                 "First",
-                "SSH|OPEN|dut@x|NULL|500\n\n  SSH|NO_SUCH_FUNCTION|x|NULL|1\nCheck the cable\n// SSH|OPEN|x|NULL|1\n",
+                "SSH|OPEN|dut@x|NULL|500\n\n  SSH|NO_SUCH_FUNCTION|x|NULL|1\nCheck the cable\n// SSH|OPEN|x|NULL|1\n# ping | grep ttl\n",
             ),
         ],
         categories: Vec::new(),
@@ -11788,6 +11788,7 @@ fn troubleshooting_guide_validates_step_snippets() -> Result<()> {
             row("checked", "SSH|NO_SUCH_FUNCTION|x|NULL|1", "invalid"),
             row("not_a_script_line", "Check the cable", ""),
             row("not_a_script_line", "// SSH|OPEN|x|NULL|1", ""),
+            row("not_a_script_line", "# ping | grep ttl", ""),
         ]
     );
     assert!(json[1]["validation"]["diagnostics"][0]["code"].is_string());

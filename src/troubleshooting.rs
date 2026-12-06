@@ -537,7 +537,8 @@ fn check_snippet(snippet: &str, engine: &crate::Engine) -> Vec<SnippetLine> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(|line| {
-            if crate::is_commented_line(line) || !line.contains('|') {
+            // The web editor accepts `#` notes in a snippet, so one is prose here even with a pipe in it.
+            if crate::is_commented_line(line) || line.starts_with('#') || !line.contains('|') {
                 return SnippetLine::NotAScriptLine { line: line.into() };
             }
             let validation = engine.validate_line(line, None).unwrap_or_else(|error| {
