@@ -458,6 +458,119 @@ impl Library {
     }
 }
 
+/// One nonblank line of a step's script snippet.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SnippetLine {
+    /// Prose or a commented-out line; nothing to validate.
+    NotAScriptLine { line: String },
+    /// A Script line. Relay it as usable only when `validation.status` is `valid`.
+    Checked {
+        line: String,
+        validation: crate::model::ValidationReport,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct StepDetail {
+    #[serde(flatten)]
+    pub step: Step,
+    pub snippet_validation: Vec<SnippetLine>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct RelatedGuide {
+    pub id: i64,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct GuideDetail {
+    #[serde(flatten)]
+    pub guide: Guide,
+    /// The guide applies to every device.
+    pub global: bool,
+    pub steps: Vec<StepDetail>,
+    /// Other guides for the same primary device, function and category.
+    pub related_guides: Vec<RelatedGuide>,
+}
+
+fn check_snippet(snippet: &str, engine: &crate::Engine) -> Vec<SnippetLine> {
+    snippet
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            if crate::is_commented_line(line) || !line.contains('|') {
+                return SnippetLine::NotAScriptLine { line: line.into() };
+            }
+            let validation = engine.validate_line(line, None).unwrap_or_else(|error| {
+                crate::model::ValidationReport {
+                    status: crate::model::ValidationStatus::Invalid,
+                    segments: line.split('|').map(str::to_string).collect(),
+                    diagnostics: vec![crate::model::Diagnostic {
+                        field: "line".into(),
+                        code: error.code().into(),
+                        message: error.to_string(),
+                        severity: crate::model::Severity::Error,
+                    }],
+                }
+            });
+            SnippetLine::Checked {
+                line: line.into(),
+                validation,
+            }
+        })
+        .collect()
+}
+
+impl Library {
+    /// The full guide with ordered steps; each step's script snippet is validated against `engine`.
+    pub fn guide(&self, id: i64, engine: &crate::Engine) -> Result<GuideDetail> {
+        let guide = self
+            .guides
+            .iter()
+            .find(|guide| guide.id == id)
+            .ok_or(Error::UnknownTroubleshootingGuide { id })?;
+        let mut steps = self
+            .steps
+            .iter()
+            .filter(|step| step.guide_id == id)
+            .collect::<Vec<_>>();
+        steps.sort_by_key(|step| step.position);
+        let primary = |guide: &Guide| {
+            [
+                &guide.device_names,
+                &guide.function_names,
+                &guide.category_keys,
+            ]
+            .map(|values| values.first().map(|value| value.to_lowercase()))
+        };
+        let mut related_guides = self
+            .guides
+            .iter()
+            .filter(|other| other.id != id && primary(other) == primary(guide))
+            .map(|other| RelatedGuide {
+                id: other.id,
+                title: other.title.clone(),
+            })
+            .collect::<Vec<_>>();
+        related_guides.sort_by_cached_key(|related| (related.title.to_lowercase(), related.id));
+        Ok(GuideDetail {
+            guide: guide.clone(),
+            global: guide.is_global(),
+            steps: steps
+                .into_iter()
+                .map(|step| StepDetail {
+                    step: step.clone(),
+                    snippet_validation: check_snippet(&step.script_snippet, engine),
+                })
+                .collect(),
+            related_guides,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

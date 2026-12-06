@@ -11697,3 +11697,111 @@ mod database {
         Ok(())
     }
 }
+
+fn troubleshooting_library() -> script_audit_mcp::troubleshooting::Library {
+    use script_audit_mcp::troubleshooting::{Contract, Guide, Library, Step};
+    let guide = |id: i64, title: &str, device: &str| Guide {
+        id,
+        title: title.into(),
+        device_names: vec![device.into()],
+        function_names: vec!["TX_MULTI_VERIFICATION".into()],
+        category_keys: vec!["measurement".into()],
+        ..Guide::default()
+    };
+    let step = |position: i64, title: &str, script_snippet: &str| Step {
+        guide_id: 1,
+        position,
+        title: title.into(),
+        script_snippet: script_snippet.into(),
+        ..Step::default()
+    };
+    Library {
+        contract: Contract::V2,
+        guides: vec![
+            guide(1, "TX power out of range", "WIFI_TEST"),
+            guide(2, "Zebra related", "WIFI_TEST"),
+            guide(3, "Alpha related", "WIFI_TEST"),
+            guide(4, "Other device", "SSH"),
+            guide(5, "Global guide", ""),
+        ],
+        steps: vec![
+            step(2, "Second", ""),
+            step(
+                1,
+                "First",
+                "SSH|OPEN|dut@x|NULL|500\n\n  SSH|NO_SUCH_FUNCTION|x|NULL|1\nCheck the cable\n// SSH|OPEN|x|NULL|1\n",
+            ),
+        ],
+        categories: Vec::new(),
+        projects: Vec::new(),
+    }
+}
+
+#[test]
+fn troubleshooting_guide_validates_step_snippets() -> Result<()> {
+    let detail = troubleshooting_library().guide(1, &fixture())?;
+
+    let json = serde_json::to_value(&detail.steps[0].snippet_validation)
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    let summary = json
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            (
+                entry["status"].as_str().unwrap_or_default().to_string(),
+                entry["line"].as_str().unwrap_or_default().to_string(),
+                entry["validation"]["status"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let row = |status: &str, line: &str, validation: &str| {
+        (status.to_string(), line.to_string(), validation.to_string())
+    };
+    assert_eq!(
+        summary,
+        [
+            row("checked", "SSH|OPEN|dut@x|NULL|500", "valid"),
+            row("checked", "SSH|NO_SUCH_FUNCTION|x|NULL|1", "invalid"),
+            row("not_a_script_line", "Check the cable", ""),
+            row("not_a_script_line", "// SSH|OPEN|x|NULL|1", ""),
+        ]
+    );
+    assert!(json[1]["validation"]["diagnostics"][0]["code"].is_string());
+    Ok(())
+}
+
+#[test]
+fn troubleshooting_guide_lists_steps_in_position_order_and_related_guides() -> Result<()> {
+    let detail = troubleshooting_library().guide(1, &fixture())?;
+
+    let steps = detail
+        .steps
+        .iter()
+        .map(|step| step.step.title.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(steps, ["First", "Second"]);
+    assert!(detail.steps[1].snippet_validation.is_empty());
+    let related = detail
+        .related_guides
+        .iter()
+        .map(|guide| (guide.id, guide.title.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(related, [(3, "Alpha related"), (2, "Zebra related")]);
+    assert!(!detail.global);
+    assert!(troubleshooting_library().guide(5, &fixture())?.global);
+    Ok(())
+}
+
+#[test]
+fn troubleshooting_guide_unknown_id_is_a_domain_error() {
+    let code = troubleshooting_library()
+        .guide(99, &fixture())
+        .err()
+        .map(|error| error.code());
+
+    assert_eq!(code, Some("unknown_troubleshooting_guide"));
+}
