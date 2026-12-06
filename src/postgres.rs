@@ -26,16 +26,39 @@ use crate::{
 pub struct PostgresCatalog {
     config: Config,
     tls: Option<TlsConnector>,
-    idle: Arc<Mutex<Vec<Client>>>,
+    idle: Arc<Idle>,
 }
 
 /// Idle connections kept for the next read. A burst may open more; the surplus is closed.
 const MAX_IDLE_CONNECTIONS: usize = 4;
 
+#[derive(Default)]
+struct Idle(Mutex<Vec<Client>>);
+
+impl Idle {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Client>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        close(std::mem::take(&mut *self.lock()));
+    }
+}
+
+/// Closing a `Client` blocks on its own runtime: that panics on a thread driving async tasks,
+/// and waits on a peer that has stopped answering. Neither may hold up the caller.
+fn close(clients: Vec<Client>) {
+    if !clients.is_empty() {
+        std::thread::spawn(move || drop(clients));
+    }
+}
+
 /// A connection that returns to its catalog's idle set when dropped.
 struct Pooled<'a> {
     client: Option<Client>,
-    idle: &'a Mutex<Vec<Client>>,
+    idle: &'a Idle,
 }
 
 impl Deref for Pooled<'_> {
@@ -55,12 +78,15 @@ impl DerefMut for Pooled<'_> {
 
 impl Drop for Pooled<'_> {
     fn drop(&mut self) {
-        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(client) = self.client.take()
-            && !client.is_closed()
-            && idle.len() < MAX_IDLE_CONNECTIONS
-        {
+        let Some(client) = self.client.take() else {
+            return;
+        };
+        let mut idle = self.idle.lock();
+        if !client.is_closed() && idle.len() < MAX_IDLE_CONNECTIONS {
             idle.push(client);
+        } else {
+            drop(idle);
+            close(vec![client]);
         }
     }
 }
@@ -138,16 +164,13 @@ impl PostgresCatalog {
     /// read-only transaction, so a reused session carries nothing over from the previous read.
     fn checkout(&self) -> Result<Pooled<'_>> {
         let client = loop {
-            let candidate = self
-                .idle
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop();
+            let candidate = self.idle.lock().pop();
             match candidate {
                 Some(mut client) => {
                     if client.is_valid(Duration::from_secs(2)).is_ok() {
                         break client;
                     }
+                    close(vec![client]);
                 }
                 None => break self.connect()?,
             }
@@ -2453,6 +2476,21 @@ mod tests {
             .execute("SELECT pg_terminate_backend($1)", &[&first])?;
         fixture.catalog.interfaces()?;
         assert_ne!(backend(&fixture.catalog)?, first);
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_a_catalog_with_idle_connections_inside_a_runtime_does_not_panic() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let catalog = PostgresCatalog {
+            idle: Arc::default(),
+            ..fixture.catalog.clone()
+        };
+        catalog.interfaces()?;
+        assert_eq!(catalog.idle.lock().len(), 1);
+        tokio::runtime::Builder::new_current_thread()
+            .build()?
+            .block_on(async move { drop(catalog) });
         Ok(())
     }
 
