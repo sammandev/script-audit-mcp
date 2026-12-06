@@ -187,18 +187,9 @@ impl Library {
             .map_or(i64::MAX, |label| label.sort_order)
     }
 
-    /// `interface` is the Interface the caller resolved from `query.device`.
-    /// The device tag to filter on for a device the Function catalog does not know: the literal
-    /// when a guide carries it as written (a tag may itself start with `DLL`), else the Interface.
-    pub fn device_tag<'a>(&self, literal: &'a str, interface: &'a str) -> &'a str {
-        let tagged = self
-            .guides
-            .iter()
-            .any(|guide| contains(&guide.device_names, literal));
-        if tagged { literal } else { interface }
-    }
-
-    pub fn search(&self, query: &SearchQuery, interface: Option<&str>) -> Result<SearchPage> {
+    /// `devices` are the device tags the caller resolved from `query.device`; empty means no
+    /// device filter. A guide matches when it carries any of them.
+    pub fn search(&self, query: &SearchQuery, devices: &[&str]) -> Result<SearchPage> {
         check_limit(query.limit, MAX_SEARCH_LIMIT)?;
         let window = Window::new(
             query.cursor.as_deref(),
@@ -217,9 +208,11 @@ impl Library {
             .guides
             .iter()
             .filter(|guide| {
-                interface.is_none_or(|interface| {
-                    guide.is_global() || contains(&guide.device_names, interface)
-                })
+                devices.is_empty()
+                    || guide.is_global()
+                    || devices
+                        .iter()
+                        .any(|device| contains(&guide.device_names, device))
             })
             .filter(|guide| {
                 query
@@ -431,12 +424,12 @@ impl Guide {
 }
 
 impl Library {
-    /// `interface` and `function` are what the caller resolved from the query's
+    /// `devices` and `function` are what the caller resolved from the query's
     /// line or explicit arguments.
     pub fn match_log(
         &self,
         query: &LogQuery,
-        interface: Option<&str>,
+        devices: &[&str],
         function: Option<&str>,
     ) -> Result<LogMatches> {
         let invalid = |message: String| Error::InvalidInput {
@@ -466,9 +459,9 @@ impl Library {
                 .filter(|(_, normalised)| occurs(&log, normalised))
                 .map(|(verbatim, _)| verbatim.to_string())
                 .collect::<Vec<_>>();
-            let device_match = interface.is_some_and(|interface| {
-                !interface.is_empty() && contains(&guide.device_names, interface)
-            });
+            let device_match = devices
+                .iter()
+                .any(|device| !device.is_empty() && contains(&guide.device_names, device));
             let function_match =
                 function.is_some_and(|function| contains(&guide.function_names, function));
             let confidence = match (matched_indicators.is_empty(), device_match) {
@@ -708,19 +701,44 @@ mod tests {
     }
 
     fn search(query: SearchQuery, interface: Option<&str>) -> Result<SearchPage> {
-        library().search(&query, interface)
+        library().search(&query, interface.as_slice())
     }
 
     #[test]
-    fn device_tag_prefers_a_tag_written_like_the_literal() {
-        let library = log_library(vec![indicator_guide(
-            1,
-            &["DLLBENCH"],
-            &["RUN"],
-            "indicator",
-        )]);
-        assert_eq!(library.device_tag("dllbench", "bench"), "dllbench");
-        assert_eq!(library.device_tag("DLLOTHER", "OTHER"), "OTHER");
+    fn several_device_tags_match_a_guide_carrying_any_of_them() -> Result<()> {
+        let mut literal = indicator_guide(1, &["DLLBENCH"], &["RUN"], "bench indicator");
+        literal.project_keys = vec!["alpha".into()];
+        let mut interface = indicator_guide(2, &["BENCH"], &["RUN"], "bench indicator");
+        interface.project_keys = vec!["beta".into()];
+        let mut library = log_library(vec![literal, interface]);
+        library.projects = ["alpha", "beta"]
+            .map(|key| Label {
+                key: key.into(),
+                label: key.into(),
+                sort_order: 0,
+            })
+            .into();
+        let devices = ["dllbench", "bench"];
+
+        // A tag written like the literal in another project must not hide the Interface tag.
+        let search = SearchQuery {
+            project: Some("beta".into()),
+            ..SearchQuery::default()
+        };
+        assert_eq!(ids(&library.search(&search, &devices)?), [2]);
+        assert_eq!(
+            ids(&library.search(&SearchQuery::default(), &devices)?),
+            [1, 2]
+        );
+        let query = LogQuery {
+            project: Some("beta".into()),
+            ..log("BENCH  indicator")
+        };
+        let found = library.match_log(&query, &devices, None)?;
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].guide.id, 2);
+        assert_eq!(found.matches[0].confidence, Confidence::Strong);
+        Ok(())
     }
 
     #[test]
@@ -807,7 +825,7 @@ mod tests {
             ..SearchQuery::default()
         };
 
-        let code = library.search(&query, None).err().map(|error| error.code());
+        let code = library.search(&query, &[]).err().map(|error| error.code());
 
         assert_eq!(code, Some("troubleshooting_projects_unavailable"));
     }
@@ -820,7 +838,7 @@ mod tests {
                 ..SearchQuery::default()
             };
             let code = library()
-                .search(&query, None)
+                .search(&query, &[])
                 .err()
                 .map(|error| error.code());
             assert_eq!(code, Some("invalid_input"));
@@ -907,7 +925,7 @@ mod tests {
         guide.test_log_debug = "wait prompt timeout\n\n".into();
         let library = log_library(vec![guide]);
 
-        let found = library.match_log(&log("[12:00] Wait  prompt\ttimeout\r\nnext"), None, None)?;
+        let found = library.match_log(&log("[12:00] Wait  prompt\ttimeout\r\nnext"), &[], None)?;
 
         assert_eq!(found.matches.len(), 1);
         assert_eq!(found.matches[0].guide.id, 1);
@@ -925,7 +943,7 @@ mod tests {
             "FAIL\n ok  ",
         )]);
 
-        let found = library.match_log(&log("FAIL FAIL ok FAIL"), None, None)?;
+        let found = library.match_log(&log("FAIL FAIL ok FAIL"), &[], None)?;
 
         assert!(found.matches.is_empty());
         Ok(())
@@ -942,13 +960,13 @@ mod tests {
 
         assert!(
             library
-                .match_log(&log("x ERRCODE:104 y"), None, None)?
+                .match_log(&log("x ERRCODE:104 y"), &[], None)?
                 .matches
                 .is_empty()
         );
         assert_eq!(
             library
-                .match_log(&log("x errcode:201 y"), None, None)?
+                .match_log(&log("x errcode:201 y"), &[], None)?
                 .matches
                 .len(),
             1
@@ -956,7 +974,7 @@ mod tests {
         let overlapping = log_library(vec![indicator_guide(1, &["SSH"], &["SENDSTR"], "0 err 0")]);
         assert_eq!(
             overlapping
-                .match_log(&log("10 err 0 err 0"), None, None)?
+                .match_log(&log("10 err 0 err 0"), &[], None)?
                 .matches
                 .len(),
             1
@@ -969,7 +987,7 @@ mod tests {
         ] {
             assert!(
                 library
-                    .match_log(&log(other), None, None)?
+                    .match_log(&log(other), &[], None)?
                     .matches
                     .is_empty(),
                 "{other}"
@@ -981,7 +999,7 @@ mod tests {
             "ERRCODE:201ms",
         ] {
             assert_eq!(
-                library.match_log(&log(same), None, None)?.matches.len(),
+                library.match_log(&log(same), &[], None)?.matches.len(),
                 1,
                 "{same}"
             );
@@ -999,7 +1017,7 @@ mod tests {
             indicator_guide(5, &["TELNET"], &["SENDSTR"], ""),
         ]);
 
-        let found = library.match_log(&log("wait prompt timeout"), Some("ssh"), Some("sendstr"))?;
+        let found = library.match_log(&log("wait prompt timeout"), &["ssh"], Some("sendstr"))?;
 
         let levels = found
             .matches
@@ -1033,7 +1051,7 @@ mod tests {
             "wait prompt timeout",
         )]);
 
-        let found = library.match_log(&log("wait prompt timeout"), Some("SSH"), None)?;
+        let found = library.match_log(&log("wait prompt timeout"), &["SSH"], None)?;
 
         assert!(!found.matches[0].device_match);
         assert!(found.matches[0].guide.global);
@@ -1057,7 +1075,7 @@ mod tests {
         let library = log_library(vec![disliked, liked, two_hits, strong]);
         let query = log("first indicator\nsecond indicator");
 
-        let found = library.match_log(&query, Some("SSH"), None)?;
+        let found = library.match_log(&query, &["SSH"], None)?;
         let order = |found: &LogMatches| {
             found
                 .matches
@@ -1072,7 +1090,7 @@ mod tests {
                 limit: Some(2),
                 ..query
             },
-            Some("SSH"),
+            &["SSH"],
             None,
         )?;
         assert_eq!(order(&limited), [4, 3]);
@@ -1092,13 +1110,13 @@ mod tests {
             ..log("first indicator")
         };
 
-        let found = library.match_log(&query, None, None)?;
+        let found = library.match_log(&query, &[], None)?;
         assert_eq!(found.matches.len(), 1);
         assert_eq!(found.matches[0].guide.id, 1);
 
         library.contract = Contract::V1;
         let code = library
-            .match_log(&query, None, None)
+            .match_log(&query, &[], None)
             .err()
             .map(|error| error.code());
         assert_eq!(code, Some("troubleshooting_projects_unavailable"));
@@ -1115,7 +1133,7 @@ mod tests {
         )]);
         let oversized = "x".repeat(MAX_LOG_BYTES + 1);
         for text in [" \n\t", oversized.as_str()] {
-            let error = library.match_log(&log(text), None, None).err();
+            let error = library.match_log(&log(text), &[], None).err();
             assert!(
                 matches!(&error, Some(Error::InvalidInput { field, .. }) if field == "log"),
                 "{error:?}"
@@ -1127,7 +1145,7 @@ mod tests {
                 ..log("first indicator")
             };
             let code = library
-                .match_log(&query, None, None)
+                .match_log(&query, &[], None)
                 .err()
                 .map(|error| error.code());
             assert_eq!(code, Some("invalid_input"));

@@ -251,6 +251,28 @@ fn device_output_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObjec
     output_schema::<Matched<T>>()
 }
 
+/// Guide device tags a Script device or Interface stands for. A device the Function catalog does
+/// not know yields its Interface and, when different, the literal: a tag may itself start with `DLL`.
+fn troubleshooting_devices(
+    device: &str,
+    interfaces: &[(String, String)],
+) -> crate::Result<Vec<String>> {
+    match crate::devices::resolve(device, interfaces) {
+        Ok(matched) => Ok(vec![
+            crate::device_target(&matched.script_device)?.1.to_string(),
+        ]),
+        Err(Error::UnknownDevice { .. }) => {
+            let interface = crate::device_target(device)?.1;
+            let mut devices = vec![interface.to_string()];
+            if interface != device {
+                devices.push(device.to_string());
+            }
+            Ok(devices)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[tool_router(vis = "pub")]
 impl McpServer {
     pub fn new(catalog: Arc<dyn Catalog>) -> Self {
@@ -439,20 +461,13 @@ impl McpServer {
             let library = catalog.troubleshooting()?;
             // Guide device tags are free text: every facet key must be searchable, including
             // Global (blank) and tags the Function catalog does not know.
-            let interface = match query.device.as_deref().map(str::trim) {
-                Some("") => Some(String::new()),
-                Some(device) => Some(
-                    match crate::devices::resolve(device, &catalog.interfaces()?) {
-                        Ok(matched) => crate::device_target(&matched.script_device)?.1.to_string(),
-                        Err(Error::UnknownDevice { .. }) => library
-                            .device_tag(device, crate::device_target(device)?.1)
-                            .to_string(),
-                        Err(error) => return Err(error),
-                    },
-                ),
-                None => None,
+            let devices = match query.device.as_deref().map(str::trim) {
+                Some("") => vec![String::new()],
+                Some(device) => troubleshooting_devices(device, &catalog.interfaces()?)?,
+                None => Vec::new(),
             };
-            library.search(&query, interface.as_deref())
+            let devices = devices.iter().map(String::as_str).collect::<Vec<_>>();
+            library.search(&query, &devices)
         })
         .await
     }
@@ -485,20 +500,14 @@ impl McpServer {
                 .or(line_function)
                 .map(str::trim)
                 .filter(|function| !function.is_empty());
-            // An unknown device does not fail the call; indicators still match.
-            let interface = device.and_then(|device| {
-                let interfaces = catalog.interfaces().ok()?;
-                let device = device.trim();
-                match crate::devices::resolve(device, &interfaces) {
-                    Ok(matched) => crate::device_target(&matched.script_device)
-                        .ok()
-                        .map(|(_, interface)| interface.to_string()),
-                    Err(_) => crate::device_target(device)
-                        .ok()
-                        .map(|(_, interface)| library.device_tag(device, interface).to_string()),
-                }
-            });
-            library.match_log(&query, interface.as_deref(), function)
+            // An unknown or malformed device does not fail the call; indicators still match.
+            let devices = device
+                .and_then(|device| {
+                    troubleshooting_devices(device.trim(), &catalog.interfaces().ok()?).ok()
+                })
+                .unwrap_or_default();
+            let devices = devices.iter().map(String::as_str).collect::<Vec<_>>();
+            library.match_log(&query, &devices, function)
         })
         .await
     }
