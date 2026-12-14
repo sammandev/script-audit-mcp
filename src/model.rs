@@ -187,6 +187,36 @@ pub struct Diagnostic {
     pub code: String,
     pub message: String,
     pub severity: Severity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_action: Option<String>,
+}
+
+impl Diagnostic {
+    pub(crate) fn expected(mut self, expected: impl Into<String>) -> Self {
+        self.expected = Some(expected.into());
+        self
+    }
+
+    pub(crate) fn actual(mut self, actual: impl Into<String>) -> Self {
+        self.actual = Some(actual.into());
+        self
+    }
+
+    pub(crate) fn suggested_tool(mut self, tool: impl Into<String>) -> Self {
+        self.suggested_tool = Some(tool.into());
+        self
+    }
+
+    pub(crate) fn suggested_action(mut self, action: impl Into<String>) -> Self {
+        self.suggested_action = Some(action.into());
+        self
+    }
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -203,8 +233,19 @@ pub enum ValidationStatus {
     Incomplete,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchKind {
+    CatalogFunction,
+    MacroInvocation,
+}
+
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ValidationReport {
+    pub line: String,
+    pub effective_line: String,
+    pub input_context: crate::ScriptInputContext,
+    pub dispatch_kind: DispatchKind,
     pub status: ValidationStatus,
     pub segments: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,

@@ -16,6 +16,16 @@ pub const MAX_REFERENCE_DEPTH: usize = 16;
 pub const MAX_EXECUTION_EDGES: usize = 65_536;
 pub const MAX_CYCLE_STEPS: usize = 65_536;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ExecutionFieldTrace {
+    pub field: String,
+    pub original: String,
+    pub resolved: String,
+    pub references: Vec<String>,
+    pub source: &'static str,
+    pub complete: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ExecutionRow {
     pub id: String,
@@ -24,6 +34,10 @@ pub struct ExecutionRow {
     pub line: usize,
     pub row: String,
     pub call_site: Option<String>,
+    pub parent_execution_id: Option<String>,
+    pub call_kind: &'static str,
+    pub macro_name: Option<String>,
+    pub field_traces: Vec<ExecutionFieldTrace>,
     pub device: String,
     pub function: String,
     pub parameters: String,
@@ -52,6 +66,38 @@ enum Target {
     Row(usize),
     Terminal(&'static str),
     Unknown,
+}
+
+struct ResolvedField {
+    value: String,
+    complete: bool,
+    traces: Vec<ExecutionFieldTrace>,
+}
+
+fn reference_sources(token: &str) -> Vec<&'static str> {
+    let normalized = token.to_ascii_lowercase();
+    let mut sources = Vec::new();
+    if normalized.contains("*v:macro-param_") {
+        sources.push("macro_parameter");
+    }
+    if normalized.contains("*v:macro-criteria_") {
+        sources.push("macro_criterion");
+    }
+    if let Some(payload) = normalized.strip_prefix("*v:") {
+        sources.push("bundle_reference");
+        if payload.contains("*v:") {
+            sources.push("indirect_reference");
+        }
+    } else if normalized.starts_with("*e:")
+        || normalized.starts_with("*i:")
+        || normalized.starts_with("*t:")
+    {
+        sources.push("runtime");
+    }
+    if sources.is_empty() {
+        sources.push("runtime");
+    }
+    sources
 }
 
 struct Run<'a> {
@@ -146,6 +192,7 @@ pub(super) fn analyze(
                 })
                 .collect(),
             resolved_secrets: HashSet::new(),
+            trace_events: None,
             dynamic: analysis
                 .variable_references
                 .iter()
@@ -193,7 +240,7 @@ pub(super) fn analyze(
                 })
                 .collect();
             if matching.len() == 1 {
-                runs.push(Some(analyzer.allocate(matching[0], None, None)));
+                runs.push(Some(analyzer.allocate(matching[0], None, None, "root")));
             } else {
                 runs.push(None);
             }
@@ -240,7 +287,7 @@ pub(super) fn analyze(
         {
             continue;
         }
-        let run = analyzer.allocate(section, None, None);
+        let run = analyzer.allocate(section, None, None, "deferred");
         analyzer.connect(&run);
     }
     for (source, name) in std::mem::take(&mut analyzer.deferred_calls) {
@@ -329,6 +376,7 @@ impl<'a> Analyzer<'a, '_> {
         section: &'a ScriptSection,
         call_site: Option<usize>,
         bindings: Option<Bindings>,
+        call_kind: &'static str,
     ) -> Run<'a> {
         self.resolver.bindings = bindings;
         let mut nodes = Vec::new();
@@ -344,10 +392,12 @@ impl<'a> Analyzer<'a, '_> {
                 break;
             }
             let mut complete = true;
+            let mut field_traces = Vec::new();
             let mut resolve = |value: &str, field| {
-                let (value, resolved) = self.resolver.resolve(value, section, row, field);
-                complete &= resolved;
-                value
+                let resolved = self.resolver.resolve_traced(value, section, row, field);
+                complete &= resolved.complete;
+                field_traces.extend(resolved.traces);
+                resolved.value
             };
             let device = resolve(&row.dll_name, "device");
             let function = resolve(&row.dll_function, "function");
@@ -393,6 +443,10 @@ impl<'a> Analyzer<'a, '_> {
                 line: row.line,
                 row: row.label_raw.clone(),
                 call_site: call_site.map(|index| format!("row:{index}")),
+                parent_execution_id: call_site.map(|index| format!("row:{index}")),
+                call_kind,
+                macro_name: (call_kind == "macro").then(|| section.name.clone()),
+                field_traces,
                 device,
                 function,
                 parameters,
@@ -656,7 +710,8 @@ impl<'a> Analyzer<'a, '_> {
                         params: named_arguments(&self.execution[source].parameters),
                         criteria: named_arguments(&self.execution[source].criteria),
                     };
-                    let mut child = self.allocate(targets[0], Some(source), Some(bindings));
+                    let mut child =
+                        self.allocate(targets[0], Some(source), Some(bindings), "macro");
                     child.returns = Some([pass, fail]);
                     self.edge(
                         source,
@@ -829,6 +884,7 @@ struct Resolver<'a, 'b> {
     bindings: Option<Bindings>,
     sensitive_tokens: HashSet<String>,
     resolved_secrets: HashSet<String>,
+    trace_events: Option<Vec<ExecutionFieldTrace>>,
 }
 
 impl Resolver<'_, '_> {
@@ -944,12 +1000,35 @@ impl Resolver<'_, '_> {
         )
     }
 
+    fn resolve_traced(
+        &mut self,
+        value: &str,
+        section: &ScriptSection,
+        row: &ScriptRow,
+        field: &str,
+    ) -> ResolvedField {
+        debug_assert!(self.trace_events.is_none());
+        self.trace_events = Some(Vec::new());
+        let (value, complete) = self.resolve(value, section, row, field);
+        let traces = self.trace_events.take().unwrap_or_default();
+        ResolvedField {
+            value,
+            complete,
+            traces,
+        }
+    }
+
     fn resolve_at(&mut self, value: &str, site: ReferenceSite<'_>, field: &str) -> (String, bool) {
         let mut output = String::new();
         let mut rest = value;
         let mut complete = true;
+        let had_reference = reference_start(value).is_some();
         while let Some(start) = reference_start(rest) {
-            output.push_str(&rest[..start]);
+            let literal = &rest[..start];
+            output.push_str(literal);
+            if !literal.is_empty() {
+                self.record_trace(field, literal, literal, Vec::new(), "literal", true);
+            }
             rest = &rest[start..];
             self.steps += 1;
             if self.steps > MAX_REFERENCE_STEPS || self.bytes > MAX_TOTAL_RESOLVED_BYTES {
@@ -1036,6 +1115,17 @@ impl Resolver<'_, '_> {
             } else {
                 self.lookup(spec, site, field)
             };
+            let resolved_trace = replacement.as_deref().unwrap_or(token);
+            for source in reference_sources(token) {
+                self.record_trace(
+                    field,
+                    token,
+                    resolved_trace,
+                    vec![token.into()],
+                    source,
+                    replacement.is_some(),
+                );
+            }
             if let Some(replacement) = replacement {
                 if self.sensitive_tokens.contains(token) {
                     self.resolved_secrets.insert(replacement.clone());
@@ -1057,11 +1147,35 @@ impl Resolver<'_, '_> {
             rest = &rest[end + 1..];
         }
         output.push_str(rest);
+        if !rest.is_empty() && had_reference {
+            self.record_trace(field, rest, rest, Vec::new(), "literal", complete);
+        }
         if output.len() > MAX_RESOLVED_BYTES {
             self.issue(site, field, "REFERENCE_LIMIT", true);
             return (value.into(), false);
         }
         (output, complete)
+    }
+
+    fn record_trace(
+        &mut self,
+        field: &str,
+        original: &str,
+        resolved: &str,
+        references: Vec<String>,
+        source: &'static str,
+        complete: bool,
+    ) {
+        if let Some(events) = &mut self.trace_events {
+            events.push(ExecutionFieldTrace {
+                field: field.into(),
+                original: original.into(),
+                resolved: resolved.into(),
+                references,
+                source,
+                complete,
+            });
+        }
     }
 
     fn lookup(&mut self, spec: &str, site: ReferenceSite<'_>, field: &str) -> Option<String> {

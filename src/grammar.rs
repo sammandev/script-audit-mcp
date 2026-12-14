@@ -57,6 +57,10 @@ pub(crate) fn diagnostic(
         code: code.into(),
         message: message.into(),
         severity,
+        expected: None,
+        actual: None,
+        suggested_tool: None,
+        suggested_action: None,
     }
 }
 
@@ -950,6 +954,10 @@ fn check_value_references(
     Some(found)
 }
 
+pub(crate) fn validate_references(raw: &str, key: &str, issues: &mut Vec<Diagnostic>) -> bool {
+    check_value_references(raw, key, issues).is_some()
+}
+
 /// True for one `*V:Header#` token naming a whole data section (no top-level `-key`).
 pub(crate) fn is_section_reference(raw: &str) -> bool {
     if raw.contains(['|', '&', '=', '"']) || raw.chars().any(char::is_control) {
@@ -1080,7 +1088,7 @@ fn validate_value(
             without_references(raw, &REFERENCE_SENTINEL.to_string()).unwrap_or_default()
         };
         let Some(captures) = expression.captures(&checked) else {
-            issues.push(if found.is_empty() {
+            let issue = if found.is_empty() {
                 diagnostic(
                     key,
                     "pattern_violation",
@@ -1097,7 +1105,12 @@ fn validate_value(
                     ),
                     Severity::Incomplete,
                 )
-            });
+            };
+            issues.push(
+                issue
+                    .expected(definition.value_pattern.clone())
+                    .actual(*raw),
+            );
             continue;
         };
         let captured: Vec<_> = captures

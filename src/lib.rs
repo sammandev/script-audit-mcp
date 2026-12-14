@@ -3,14 +3,19 @@ pub mod bundle;
 pub mod devices;
 pub mod discovery;
 mod grammar;
+mod macro_dispatch;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod model;
 #[cfg(feature = "database")]
 pub mod postgres;
+mod script_input;
 #[cfg(feature = "legacy-sqlite")]
 pub mod sqlite;
 pub mod troubleshooting;
+
+pub use macro_dispatch::MacroInvocation;
+pub use script_input::{Extraction, InputKind, ScriptInputContext};
 
 use std::collections::{BTreeMap, HashMap};
 use std::num::IntErrorKind;
@@ -246,8 +251,43 @@ impl Engine {
         line: &str,
         device_scope: Option<&str>,
     ) -> Result<ValidationReport> {
-        let segments: Vec<&str> = line.trim_end_matches(['\r', '\n']).split('|').collect();
+        let context = script_input::classify_input(line);
+        let original_line = line;
+        let effective_line = context.effective_line.clone();
+        let line = effective_line.as_str();
+        let segments: Vec<&str> = line.split('|').collect();
         let mut diagnostics = Vec::new();
+        if context.extraction == Extraction::None {
+            diagnostics.push(grammar::diagnostic(
+                "line",
+                "input_not_script",
+                "input is neither a Script line nor one unambiguous quoted INI Script assignment",
+                Severity::Error,
+            ));
+            return Ok(validation_report(
+                original_line,
+                context,
+                &effective_line,
+                diagnostics,
+            ));
+        }
+        if !matches!(
+            context.kind,
+            InputKind::ScriptLine | InputKind::CommentedLine
+        ) {
+            diagnostics.push(
+                grammar::diagnostic(
+                    "line",
+                    "wrapped_input",
+                    "recognized input wrapper; validate_ini_bundle for complete section, flow, and reference checks",
+                    Severity::Incomplete,
+                )
+                .suggested_tool("validate_ini_bundle")
+                .suggested_action(
+                    "Supply the referenced INI files with the extracted Script line as source context.",
+                ),
+            );
+        }
         if is_commented_line(line) {
             diagnostics.push(grammar::diagnostic(
                 "line",
@@ -255,9 +295,16 @@ impl Engine {
                 "line is commented out with ';' or '//' and the tester skips it; remove the comment prefix to validate the row",
                 Severity::Error,
             ));
-            return Ok(validation_report(line, diagnostics));
+            return Ok(validation_report(
+                original_line,
+                context,
+                &effective_line,
+                diagnostics,
+            ));
         }
-        if line.contains(['\r', '\n']) {
+        if line.contains(['\r', '\n'])
+            || (context.kind == InputKind::ScriptLine && original_line.contains(['\r', '\n']))
+        {
             diagnostics.push(grammar::diagnostic(
                 "line",
                 "reserved_character",
@@ -272,7 +319,12 @@ impl Engine {
                 "expected 7 or 8 pipe-delimited fields: device|function|params|criteria|timeout|pass|fail[|error_code]",
                 Severity::Error,
             ));
-            return Ok(validation_report(line, diagnostics));
+            return Ok(validation_report(
+                original_line,
+                context,
+                &effective_line,
+                diagnostics,
+            ));
         }
         let (timeout, timeout_overflowed) = if segments[4].bytes().all(|byte| byte.is_ascii_digit())
         {
@@ -296,6 +348,15 @@ impl Engine {
             fail_path: segments.get(6).map(ToString::to_string),
             error_code: segments.get(7).map(ToString::to_string),
         };
+        if macro_dispatch::is_dynamic_macro(line) {
+            diagnostics.extend(macro_dispatch::validate_macro_dispatch(line, &context));
+            return Ok(validation_report(
+                original_line,
+                context,
+                &effective_line,
+                diagnostics,
+            ));
+        }
         let schema = match self.get_function(segments[0], segments[1], device_scope) {
             Ok(schema) => schema,
             Err(error) => {
@@ -343,7 +404,12 @@ impl Engine {
                     error.to_string(),
                     severity,
                 ));
-                return Ok(validation_report(line, diagnostics));
+                return Ok(validation_report(
+                    original_line,
+                    context,
+                    &effective_line,
+                    diagnostics,
+                ));
             }
         };
         if let Some(encoding) = grammar::profile(&schema.function) {
@@ -402,7 +468,12 @@ impl Engine {
                 Severity::Incomplete,
             ));
         }
-        Ok(validation_report(line, diagnostics))
+        Ok(validation_report(
+            original_line,
+            context,
+            &effective_line,
+            diagnostics,
+        ))
     }
 
     pub fn suggest_criteria(
@@ -800,7 +871,12 @@ pub(crate) fn is_supported_line_width(field_count: usize) -> bool {
     matches!(field_count, 7 | 8)
 }
 
-fn validation_report(line: &str, diagnostics: Vec<Diagnostic>) -> ValidationReport {
+fn validation_report(
+    original_line: &str,
+    input_context: ScriptInputContext,
+    effective_line: &str,
+    diagnostics: Vec<Diagnostic>,
+) -> ValidationReport {
     let status = if diagnostics
         .iter()
         .any(|issue| issue.severity == Severity::Error)
@@ -814,9 +890,18 @@ fn validation_report(line: &str, diagnostics: Vec<Diagnostic>) -> ValidationRepo
     } else {
         ValidationStatus::Valid
     };
+    let segments = if input_context.kind == InputKind::ScriptLine {
+        original_line.split('|').map(str::to_string).collect()
+    } else {
+        effective_line.split('|').map(str::to_string).collect()
+    };
     ValidationReport {
+        line: original_line.into(),
+        effective_line: effective_line.into(),
+        dispatch_kind: macro_dispatch::dispatch_kind(effective_line),
+        input_context,
         status,
-        segments: line.split('|').map(str::to_string).collect(),
+        segments,
         diagnostics,
     }
 }

@@ -271,16 +271,17 @@ fn explain_script_line(arguments: &Arguments) -> String {
     let line = arguments.required("line");
     let scope = arguments.scope_clause();
     format!(
-        "Explain this Script line field by field:
+        "Explain this Script input field by field:
 
 {line}
 
-1. Call `parse_line` with `line` set to the line above{scope}. It returns each field and links parameters and criteria to their definitions.
-2. Call `validate_line` with the same `line`{scope} for the status and diagnostics.
-3. Call `get_function` for the Function's descriptions, value patterns, and Examples. Use `get_definition` for any field whose definition is missing or unclear.
-4. Explain the Script device, the Function, each parameter and criterion (value, meaning, unit, and whether it is required), the timeout, and any pass, fail, or error-code fields. Note references such as *V:Section# that a single line cannot resolve.
+1. Call `parse_line` with `line` set to the input above{scope}. Inspect input_context.kind, effective_line, and dispatch_kind before interpreting the second field.
+2. Call `validate_line` with the same `line`{scope}. Report its status and diagnostics; a wrapped input is not a complete bundle validation.
+3. For dispatch_kind catalog_function, call `get_function` for the Function's descriptions, value patterns, and Examples. Use `get_definition` for any field whose definition is missing or unclear.
+4. For dispatch_kind macro_invocation, do not call `get_function` with the dynamic MACRO target. Request MAIN_FLOW.ini, MACRO_LIST.ini, and referenced setting/spec files, then call `validate_ini_bundle`; explain concrete child values only from resolver-proven execution rows.
+5. Explain the Script device or MACRO target, the Function or expanded child Function, each parameter and criterion (value, meaning, unit, and whether it is required), timeout, pass/fail paths, and any error-code field. Identify `*V:Section#` and runtime references as unresolved at line scope.
 
-Read docs://script-grammar and docs://script-devices for the rules."
+Read docs://script-grammar, docs://script-devices, and docs://ini-bundle-dialects for the rules."
     )
 }
 

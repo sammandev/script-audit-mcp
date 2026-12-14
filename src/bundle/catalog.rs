@@ -139,6 +139,7 @@ pub(super) fn validate(
             code,
             message,
             severity,
+            ..
         } in issues
         {
             let evidence = format!(

@@ -38,6 +38,8 @@ Findings are grouped into `structure`, `control_flow`, `references`, and `catalo
 - `*V:` references resolve against the supplied files, including indirect references, up to a depth of 16. Deeper chains and cycles report `REFERENCE_LIMIT`.
 - Values written at runtime report `RUNTIME_VALUE_UNCHECKED`; supply `runtime_bindings` for known values.
 - `sensitive_values` are redacted from the report.
+- Resolved execution rows carry `parent_execution_id`, `call_kind`, `macro_name`, and `field_traces`. A trace names the field, original and resolved text, reference tokens, source (`literal`, `bundle_reference`, `indirect_reference`, `macro_parameter`, `macro_criterion`, or `runtime`), and whether resolution completed. Trace values use the same redaction as the execution row.
+- `call_kind` is `root`, `macro`, or `deferred`. A MACRO child row points back to the parent's execution ID; this provenance does not assert that the external engine ran it.
 
 ## Plans and drafts
 

@@ -62,10 +62,14 @@ def main() -> int:
         parser.error("--web-repo must contain backend/go.mod and backend/cmd/server/main.go")
     if not migrations.is_dir() or not list(migrations.glob("*.sql")):
         parser.error("--web-repo has no PostgreSQL migration SQL files")
+    validation_fixture = backend / "tests" / "testdata" / "mcp-validation-cases.json"
+    if not validation_fixture.is_file():
+        parser.error("--web-repo is missing backend/tests/testdata/mcp-validation-cases.json")
 
     repository = Path(__file__).resolve().parents[1]
     environment = os.environ.copy()
     environment["WEB_POSTGRES_MIGRATIONS_DIR"] = str(migrations)
+    environment["WEB_MCP_VALIDATION_FIXTURE"] = str(validation_fixture)
 
     with tempfile.TemporaryDirectory(prefix="mcp-readiness-parity-") as directory:
         binary_name = "webprogfndb-server.exe" if os.name == "nt" else "webprogfndb-server"
@@ -80,6 +84,37 @@ def main() -> int:
         )
         if build_status:
             return build_status
+
+        web_fixture_status = run_command(
+            [
+                "go",
+                "test",
+                "./internal/api",
+                "-run",
+                "^TestMCPValidationFixtureMatchesValidator$",
+                "-count=1",
+            ],
+            backend,
+            environment,
+            "Web validation fixture test",
+        )
+        if web_fixture_status:
+            return web_fixture_status
+
+        mcp_fixture_status = run_command(
+            [
+                "cargo",
+                "test",
+                "--test",
+                "tools",
+                "web_validation_fixture_matches_mcp_line_validator",
+            ],
+            repository,
+            environment,
+            "MCP validation fixture test",
+        )
+        if mcp_fixture_status:
+            return mcp_fixture_status
 
         return run_command(
             [

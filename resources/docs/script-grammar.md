@@ -2,6 +2,12 @@
 
 A Script line is one pipe-delimited Function invocation. The server composes and validates lines; it never executes them.
 
+## Supplied Input
+
+`parse_line` and `validate_line` accept the raw line plus one unambiguous quoted Script value or INI assignment. They preserve the original input in `line` and identify `effective_line`, `input_context.kind`, and `dispatch_kind`. Supported context kinds are `script_line`, `quoted_script`, `ini_assignment`, `ini_fragment`, `commented_line`, and `unknown`.
+
+Wrapper extraction is a convenience for explanation, not bundle validation. A recognized wrapper adds `wrapped_input` with a `validate_ini_bundle` hint and can be no stronger than `incomplete`. Multiple executable assignments, ambiguous prose, and malformed quotes remain `unknown` rather than being partially guessed. The line tools never read ambient files or resolve bundle values.
+
 ## Fields
 
 Every line has seven fields, or eight with an error code:
@@ -40,7 +46,7 @@ A parameter definition is `SINGLE` or `MULTIPLE`. In `compose_line` arguments, p
 ## References
 
 | Form | Meaning | Line-tool treatment |
-|---|---|---|
+| --- | --- | --- |
 | `*V:Section-Key#` | One INI bundle value | Preserved; Warning `bundle_reference_unchecked` |
 | `*V:Section#` | A whole INI section merged into named fields | Named profiles only; see below |
 | `*E:...#`, `*I:...#`, `*T:...#` | Engine runtime references | Preserved; Warning `runtime_reference_unchecked` |
@@ -53,3 +59,7 @@ A parameter definition is `SINGLE` or `MULTIPLE`. In `compose_line` arguments, p
 ## Validation status
 
 `validate_line` reports `valid`, `invalid`, or `incomplete` with field-level diagnostics. Any violation makes a line `invalid`. Otherwise, unchecked items (runtime references, unsupported patterns, unresolved sections) make it `incomplete`.
+
+Diagnostics retain `field`, `code`, `message`, and `severity`. Where evidence is exact, they also carry `expected`, `actual`, `suggested_tool`, and `suggested_action`. A suggested tool names the next read-only MCP operation; it is not a claim that the missing context has been resolved.
+
+A dynamic `MACRO|<target>` invocation uses `dispatch_kind=macro_invocation`. The line tools validate fixed fields and generic named-argument syntax, preserve those arguments without catalog links, and return `macro_definition_unavailable`. Supply `MAIN_FLOW.ini`, `MACRO_LIST.ini`, and referenced files to `validate_ini_bundle` for target expansion.

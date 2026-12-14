@@ -1002,6 +1002,265 @@ fn parse_line_splits_fields_and_annotates_definitions() -> Result<()> {
     Ok(())
 }
 
+const WRAPPED_TX_FRAGMENT: &str = "[TX_6G_11AG_BW20_OFDM6#ErrCode:TX_VERIFY]\n; // ----- 11AG OFDM6 CH33 -----\n6115_11AG_BW20_OFDM6 = \"MACRO|TX_MULTI_VERIFICATION|BAND=6G&STANDARD=11AG&FREQ=6115&BW=20&DATA_RATE=OFDM6&TX_TARGET_POWER=*V:6G_TX_TARGET-11AG_BW20_OFDM6_POWER#|Criteria=6G_TX_11AG_OFDM6_SPEC|500000|QUIT|FAIL\"";
+
+#[test]
+fn parse_line_explains_ini_wrapped_effective_script() -> Result<()> {
+    use script_audit_mcp::InputKind;
+
+    let parsed = fixture().parse_line(WRAPPED_TX_FRAGMENT, None)?;
+
+    assert_eq!(parsed.line, WRAPPED_TX_FRAGMENT);
+    assert!(
+        parsed
+            .effective_line
+            .starts_with("MACRO|TX_MULTI_VERIFICATION|")
+    );
+    assert_eq!(parsed.input_context.kind, InputKind::IniFragment);
+    assert_eq!(
+        parsed.input_context.section_header.as_deref(),
+        Some("[TX_6G_11AG_BW20_OFDM6#ErrCode:TX_VERIFY]")
+    );
+    assert_eq!(
+        parsed.input_context.row_label.as_deref(),
+        Some("6115_11AG_BW20_OFDM6")
+    );
+    assert_eq!(parsed.device.as_deref(), Some("MACRO"));
+    assert_eq!(parsed.function.as_deref(), Some("TX_MULTI_VERIFICATION"));
+    assert_eq!(parsed.timeout.as_deref(), Some("500000"));
+    assert_eq!(parsed.pass_path.as_deref(), Some("QUIT"));
+    assert_eq!(parsed.fail_path.as_deref(), Some("FAIL"));
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "wrapped_input"),
+        "{:?}",
+        parsed.diagnostics
+    );
+    Ok(())
+}
+
+#[test]
+fn validate_line_explains_ini_wrapped_effective_script() -> Result<()> {
+    let report = fixture().validate_line(WRAPPED_TX_FRAGMENT, None)?;
+
+    assert_eq!(report.status, ValidationStatus::Incomplete);
+    assert!(
+        report
+            .effective_line
+            .starts_with("MACRO|TX_MULTI_VERIFICATION|")
+    );
+    assert_eq!(report.segments[0], "MACRO");
+    assert_eq!(report.segments[1], "TX_MULTI_VERIFICATION");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "wrapped_input")
+    );
+    Ok(())
+}
+
+#[test]
+fn parse_line_raw_script_response_remains_compatible() -> Result<()> {
+    use script_audit_mcp::InputKind;
+
+    let line = "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|NEXT|FAIL";
+    let parsed = fixture().parse_line(line, None)?;
+
+    assert_eq!(parsed.line, line);
+    assert_eq!(parsed.effective_line, line);
+    assert_eq!(parsed.input_context.kind, InputKind::ScriptLine);
+    assert_eq!(parsed.device.as_deref(), Some("DLLWIFI_TEST"));
+    assert_eq!(parsed.function.as_deref(), Some("TX_MULTI_VERIFICATION"));
+    assert_eq!(parsed.timeout.as_deref(), Some("20000"));
+    assert_eq!(parsed.pass_path.as_deref(), Some("NEXT"));
+    assert_eq!(parsed.fail_path.as_deref(), Some("FAIL"));
+
+    let malformed = fixture().validate_line("SSH|OPEN", None)?;
+    assert_eq!(malformed.status, ValidationStatus::Invalid);
+    assert!(
+        malformed
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "field_count")
+    );
+    Ok(())
+}
+
+#[test]
+fn parse_line_classifies_dynamic_macro_without_catalog_alias() -> Result<()> {
+    use script_audit_mcp::discovery::PayloadEncoding;
+    use script_audit_mcp::model::DispatchKind;
+
+    let parsed = fixture().parse_line(
+        "MACRO|TX_MULTI_VERIFICATION|BAND=6G&STANDARD=11AG|Criteria=6G_TX_11AG_OFDM6_SPEC|500000|QUIT|FAIL",
+        None,
+    )?;
+
+    assert_eq!(parsed.dispatch_kind, DispatchKind::MacroInvocation);
+    assert_eq!(parsed.parameters.encoding, PayloadEncoding::Named);
+    assert_eq!(parsed.criteria.encoding, PayloadEncoding::Named);
+    assert_eq!(parsed.parameters.fields[0].name, "BAND");
+    assert_eq!(parsed.parameters.fields[0].value, "6G");
+    assert_eq!(parsed.parameters.fields[1].name, "STANDARD");
+    assert!(
+        parsed
+            .parameters
+            .fields
+            .iter()
+            .all(|field| !field.linked && field.definition.is_none())
+    );
+    assert_eq!(parsed.criteria.fields[0].name, "Criteria");
+    let Some(invocation) = parsed.macro_invocation.as_ref() else {
+        return Err(script_audit_mcp::Error::Knowledge(
+            "missing macro invocation".into(),
+        ));
+    };
+    assert_eq!(invocation.target, "TX_MULTI_VERIFICATION");
+    assert_eq!(invocation.parameters.fields.len(), 2);
+    assert_eq!(invocation.criteria.fields.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn validate_line_dynamic_macro_reports_definition_unavailable() -> Result<()> {
+    let report = fixture().validate_line(
+        "MACRO|TX_MULTI_VERIFICATION|BAND=6G|Criteria=SPEC|500000|QUIT|FAIL",
+        None,
+    )?;
+
+    assert_eq!(report.status, ValidationStatus::Incomplete);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "macro_definition_unavailable")
+    );
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "unknown_function")
+    );
+    Ok(())
+}
+
+#[test]
+fn validate_line_dynamic_macro_allows_null_payloads() -> Result<()> {
+    let report = fixture().validate_line(
+        "MACRO|TX_MULTI_VERIFICATION|NULL|NULL|500000|QUIT|FAIL",
+        None,
+    )?;
+
+    assert_eq!(report.status, ValidationStatus::Incomplete);
+    assert!(!report.diagnostics.iter().any(|issue| matches!(
+        issue.code.as_str(),
+        "invalid_assignment" | "unexpected_value"
+    )));
+    Ok(())
+}
+
+#[test]
+fn validate_line_dynamic_macro_rejects_definite_syntax_error() -> Result<()> {
+    for (line, field, code) in [
+        (
+            "MACRO|TX_MULTI_VERIFICATION|BAND=6G&BAND=5G|NULL|500000|QUIT|FAIL",
+            "params.BAND",
+            "duplicate_key",
+        ),
+        (
+            "MACRO|TX_MULTI_VERIFICATION|BAND=6G&band=5G|NULL|500000|QUIT|FAIL",
+            "params.band",
+            "duplicate_key",
+        ),
+        (
+            "MACRO|TX_MULTI_VERIFICATION|TX_TARGET_POWER=*V:Broken|NULL|500000|QUIT|FAIL",
+            "params.TX_TARGET_POWER",
+            "invalid_reference",
+        ),
+    ] {
+        let report = fixture().validate_line(line, None)?;
+        assert_eq!(report.status, ValidationStatus::Invalid, "{line}");
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|issue| issue.field == field && issue.code == code),
+            "{line}: {:?}",
+            report.diagnostics
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn parse_line_does_not_alias_macro_target_to_dll_function() -> Result<()> {
+    use script_audit_mcp::model::DispatchKind;
+
+    let parsed = fixture().parse_line(
+        "MACRO|TX_MULTI_VERIFICATION|BAND=6G|Criteria=SPEC|500000|QUIT|FAIL",
+        None,
+    )?;
+
+    assert_eq!(parsed.dispatch_kind, DispatchKind::MacroInvocation);
+    assert_eq!(parsed.source, None);
+    assert_eq!(parsed.interface, None);
+    assert_eq!(parsed.convention, None);
+    Ok(())
+}
+
+#[test]
+fn line_guidance_reports_context_and_unit_evidence() -> Result<()> {
+    let wrapped = fixture().validate_line(WRAPPED_TX_FRAGMENT, None)?;
+    let wrapper = wrapped
+        .diagnostics
+        .iter()
+        .find(|issue| issue.code == "wrapped_input")
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing wrapper diagnostic".into()))?;
+    assert_eq!(
+        wrapper.suggested_tool.as_deref(),
+        Some("validate_ini_bundle")
+    );
+    assert!(
+        wrapper
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.contains("INI"))
+    );
+
+    let macro_issue = wrapped
+        .diagnostics
+        .iter()
+        .find(|issue| issue.code == "macro_definition_unavailable")
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing MACRO diagnostic".into()))?;
+    assert!(
+        macro_issue
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.contains("MACRO_LIST.ini"))
+    );
+
+    let unit = fixture().validate_line(
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5PPM|20000|NEXT|FAIL",
+        None,
+    )?;
+    let mismatch = unit
+        .diagnostics
+        .iter()
+        .find(|issue| issue.code == "pattern_violation" || issue.code == "type_violation")
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing unit mismatch".into()))?;
+    assert!(
+        mismatch
+            .expected
+            .as_deref()
+            .is_some_and(|expected| expected.contains("dB"))
+    );
+    assert_eq!(mismatch.actual.as_deref(), Some("5PPM"));
+    Ok(())
+}
+
 #[test]
 fn list_examples_filters_by_device_function_and_text_and_pages() -> Result<()> {
     use script_audit_mcp::discovery::ExampleQuery;
@@ -3318,6 +3577,9 @@ async fn mcp_documentation_resources_serve_versioned_markdown() -> Result<()> {
                 "convention 1",
                 "convention 2",
                 "*V:Section#",
+                "effective_line",
+                "dispatch_kind",
+                "MACRO_LIST.ini",
                 "SINGLE",
                 "MULTIPLE",
                 "NULL",
@@ -3459,6 +3721,17 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             .iter()
             .filter_map(|message| message["content"]["text"].as_str())
             .collect();
+        if name == "explain-script-line" {
+            for term in [
+                "input_context.kind",
+                "dispatch_kind",
+                "validate_ini_bundle",
+                "MACRO_LIST.ini",
+                "get_function",
+            ] {
+                assert!(text.contains(term), "prompt lacks {term}: {text}");
+            }
+        }
         for value in supplied.values() {
             assert!(
                 text.contains(value.as_str().unwrap_or_default()),
@@ -9330,6 +9603,442 @@ async fn bundle_report_with_snapshot(
     result
         .structured_content
         .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing bundle result".into()))
+}
+
+fn context_macro_arguments() -> Result<serde_json::Value> {
+    serde_json::from_str(include_str!("fixtures/context-aware-macro-bundle.json"))
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))
+}
+
+fn context_macro_snapshot() -> Snapshot {
+    let mut snapshot = tx_plan_snapshot();
+    for link in &mut snapshot.parameter_links {
+        if matches!(link.name.as_str(), "BAND" | "FRAME_COUNT") {
+            link.required = false;
+        }
+    }
+    for name in ["MASK", "FREQ_ERROR", "LO_LEAKAGE"] {
+        snapshot.criteria_definitions.push(Definition {
+            name: name.into(),
+            device_name: "WIFI_TEST".into(),
+            kind: "string".into(),
+            cardinality: "SINGLE".into(),
+            value_pattern: "<value>".into(),
+            ..Definition::default()
+        });
+        snapshot.criteria_links.push(Link {
+            name: name.into(),
+            function_source: "DLL".into(),
+            function_name: "TX_MULTI_VERIFICATION".into(),
+            device_name: "WIFI_TEST".into(),
+            position: None,
+            required: true,
+        });
+    }
+    snapshot.examples.push(Example {
+        function_source: "DLL".into(),
+        device_name: "WIFI_TEST".into(),
+        function_name: "TX_MULTI_VERIFICATION".into(),
+        script: "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1,2,4,8&STANDARD=11AG&FREQ=6115&BW=20&DATA_RATE=OFDM6&TX_TARGET_POWER=18dBm|POWER=1.5dB|400000|QUIT|FAIL".into(),
+        meaning: "Synthetic OFDM6 TX verification context".into(),
+    });
+    snapshot
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn analyze_contextual_macro_row_end_to_end() -> Result<()> {
+    use script_audit_mcp::model::DispatchKind;
+
+    let snapshot = context_macro_snapshot();
+    let engine = Engine::new(snapshot.clone());
+    let parsed = engine.parse_line(WRAPPED_TX_FRAGMENT, None)?;
+    assert_eq!(parsed.dispatch_kind, DispatchKind::MacroInvocation);
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "wrapped_input")
+    );
+    assert_eq!(parsed.parameters.fields[0].name, "BAND");
+    assert_eq!(parsed.criteria.fields[0].name, "Criteria");
+    let validation = engine.validate_line(WRAPPED_TX_FRAGMENT, None)?;
+    assert_eq!(validation.status, ValidationStatus::Incomplete);
+
+    let report = bundle_report_with_snapshot(context_macro_arguments()?, snapshot.clone()).await?;
+    let execution = report["execution"]
+        .as_array()
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing execution rows".into()))?;
+    let outer = execution
+        .iter()
+        .find(|row| row["device"] == "MACRO" && row["function"] == "TX_MULTI_VERIFICATION")
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing outer MACRO row".into()))?;
+    let child = execution
+        .iter()
+        .find(|row| {
+            row["call_kind"] == "macro"
+                && row["function"] == "TX_MULTI_VERIFICATION"
+                && row["file"] == "MACRO_LIST.ini"
+        })
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing expanded TX row".into()))?;
+    assert_eq!(outer["timeout"], "500000");
+    assert_eq!(outer["pass_path"], "QUIT");
+    assert_eq!(outer["fail_path"], "FAIL");
+    assert_eq!(child["timeout"], "400000");
+    assert_eq!(child["pass_path"], "QUIT");
+    assert_eq!(child["fail_path"], "DUT_REMOVE_TX1");
+
+    let schema = engine.get_function("DLLWIFI_TEST", "TX_MULTI_VERIFICATION", None)?;
+    let parameters: Vec<_> = schema
+        .parameters
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    for required in [
+        "ANT",
+        "STANDARD",
+        "FREQ",
+        "BW",
+        "DATA_RATE",
+        "TX_TARGET_POWER",
+    ] {
+        assert!(
+            parameters.contains(&required),
+            "missing {required}: {parameters:?}"
+        );
+    }
+    assert!(!schema.examples.is_empty());
+    assert!(
+        parsed
+            .criteria
+            .fields
+            .iter()
+            .all(|field| field.name == "Criteria")
+    );
+
+    let expanded = format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        child["device"].as_str().unwrap_or_default(),
+        child["function"].as_str().unwrap_or_default(),
+        child["parameters"].as_str().unwrap_or_default(),
+        child["criteria"].as_str().unwrap_or_default(),
+        child["timeout"].as_str().unwrap_or_default(),
+        child["pass_path"].as_str().unwrap_or_default(),
+        child["fail_path"].as_str().unwrap_or_default(),
+    );
+    let expanded = engine.validate_line(&expanded, None)?;
+    assert_ne!(
+        expanded.status,
+        ValidationStatus::Invalid,
+        "{:?}",
+        expanded.diagnostics
+    );
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct WebValidationFixture {
+    cases: Vec<WebValidationCase>,
+}
+
+#[derive(serde::Deserialize)]
+struct WebValidationCase {
+    id: String,
+    requires_bundle: bool,
+    function: WebValidationFunction,
+    #[serde(default)]
+    parameters: Vec<WebValidationField>,
+    #[serde(default)]
+    criteria: Vec<WebValidationField>,
+    line: String,
+    expected: WebValidationExpected,
+}
+
+#[derive(serde::Deserialize)]
+struct WebValidationFunction {
+    source: String,
+    interface: String,
+    name: String,
+    convention: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct WebValidationField {
+    name: String,
+    #[serde(default)]
+    position: Option<i64>,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    description: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    unit: String,
+    #[serde(default)]
+    default_value: Option<String>,
+    #[serde(default)]
+    allowed_values: String,
+    #[serde(default = "default_single")]
+    cardinality: String,
+    #[serde(default)]
+    value_pattern: String,
+}
+
+fn default_single() -> String {
+    "SINGLE".into()
+}
+
+#[derive(serde::Deserialize)]
+struct WebValidationExpected {
+    status: String,
+    #[serde(default)]
+    diagnostics: Vec<WebValidationDiagnostic>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+struct WebValidationDiagnostic {
+    field: String,
+    code: String,
+    #[serde(default)]
+    expected: Option<String>,
+    #[serde(default)]
+    actual: Option<String>,
+}
+
+fn web_validation_snapshot(case: &WebValidationCase) -> Snapshot {
+    use script_audit_mcp::model::{AuditedGrammar, ScriptKeyAudit};
+
+    let mut snapshot = Snapshot::default();
+    let mut script_keys = case
+        .parameters
+        .iter()
+        .map(|field| ScriptKeyAudit {
+            criterion: false,
+            name: field.name.clone(),
+            scope: "line".into(),
+        })
+        .collect::<Vec<_>>();
+    script_keys.extend(case.criteria.iter().map(|field| ScriptKeyAudit {
+        criterion: true,
+        name: field.name.clone(),
+        scope: "line".into(),
+    }));
+    snapshot.functions.push(Function {
+        source: case.function.source.clone(),
+        interface: case.function.interface.clone(),
+        name: case.function.name.clone(),
+        convention: case.function.convention,
+        audited_grammar: Some(AuditedGrammar {
+            encoding: if case.function.convention == Some(1) {
+                "raw"
+            } else {
+                "named"
+            }
+            .into(),
+            scope: "line".into(),
+            script_keys,
+        }),
+        ..Function::default()
+    });
+    for (criterion, fields) in [(false, &case.parameters), (true, &case.criteria)] {
+        for field in fields {
+            let definition = Definition {
+                name: field.name.clone(),
+                device_name: case.function.interface.clone(),
+                description: field.description.clone(),
+                kind: field.kind.clone(),
+                unit: field.unit.clone(),
+                default_value: field.default_value.clone(),
+                allowed_values: field.allowed_values.clone(),
+                cardinality: field.cardinality.clone(),
+                value_pattern: field.value_pattern.clone(),
+                required: field.required,
+            };
+            let link = Link {
+                name: field.name.clone(),
+                function_source: case.function.source.clone(),
+                function_name: case.function.name.clone(),
+                device_name: case.function.interface.clone(),
+                position: field.position,
+                required: field.required,
+            };
+            if criterion {
+                snapshot.criteria_definitions.push(definition);
+                snapshot.criteria_links.push(link);
+            } else {
+                snapshot.parameter_definitions.push(definition);
+                snapshot.parameter_links.push(link);
+            }
+        }
+    }
+    snapshot
+}
+
+#[test]
+fn web_validation_fixture_matches_mcp_line_validator() -> Result<()> {
+    let Ok(path) = std::env::var("WEB_MCP_VALIDATION_FIXTURE") else {
+        return Ok(());
+    };
+    let source = std::fs::read_to_string(&path)
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    let fixture: WebValidationFixture = serde_json::from_str(&source)
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    for case in fixture.cases.iter().filter(|case| !case.requires_bundle) {
+        let report = Engine::new(web_validation_snapshot(case)).validate_line(&case.line, None)?;
+        let actual_status = match report.status {
+            ValidationStatus::Valid => "valid",
+            ValidationStatus::Invalid => "invalid",
+            ValidationStatus::Incomplete => "incomplete",
+        };
+        assert_eq!(actual_status, case.expected.status, "{}", case.id);
+        let mut actual: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|issue| WebValidationDiagnostic {
+                field: issue.field.clone(),
+                code: issue.code.clone(),
+                expected: issue.expected.clone(),
+                actual: issue.actual.clone(),
+            })
+            .collect();
+        let mut expected = case.expected.diagnostics.clone();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected, "{}", case.id);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn bundle_macro_expansion_reports_parent_child_and_resolved_fields() -> Result<()> {
+    let report =
+        bundle_report_with_snapshot(context_macro_arguments()?, fixture_snapshot()).await?;
+    let execution = report["execution"]
+        .as_array()
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing execution rows".into()))?;
+    let outer = execution
+        .iter()
+        .find(|row| row["device"] == "MACRO" && row["function"] == "TX_MULTI_VERIFICATION")
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing outer MACRO row".into()))?;
+    let child = execution
+        .iter()
+        .find(|row| {
+            row["function"] == "TX_MULTI_VERIFICATION"
+                && row["call_site"] == outer["id"]
+                && row["file"] == "MACRO_LIST.ini"
+        })
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing expanded TX row".into()))?;
+
+    assert_eq!(outer["timeout"], "500000");
+    assert_eq!(child["timeout"], "400000");
+    assert_eq!(child["parent_execution_id"], outer["id"]);
+    assert_eq!(child["call_kind"], "macro");
+    assert_eq!(child["macro_name"], "TX_MULTI_VERIFICATION");
+    assert_eq!(
+        child["parameters"],
+        "ANT=1,2,4,8&STANDARD=11AG&FREQ=6115&BW=20&DATA_RATE=OFDM6&TX_TARGET_POWER=18dBm"
+    );
+    assert_eq!(
+        child["criteria"],
+        "POWER=1.5dB&MASK=0&EVM=-5dB&FREQ_ERROR=20PPM&LO_LEAKAGE=-90~-20PPM"
+    );
+    for source in [
+        "literal",
+        "macro_parameter",
+        "macro_criterion",
+        "bundle_reference",
+    ] {
+        assert!(
+            child["field_traces"]
+                .as_array()
+                .is_some_and(|traces| traces.iter().any(|trace| trace["source"] == source)),
+            "missing {source} trace: {}",
+            child["field_traces"]
+        );
+    }
+    assert!(
+        child["field_traces"]
+            .as_array()
+            .is_some_and(|traces| traces.iter().any(|trace| {
+                trace["field"] == "parameters"
+                    && trace["source"] == "literal"
+                    && trace["original"] == "ANT=1,2,4,8&STANDARD="
+                    && trace["resolved"] == "ANT=1,2,4,8&STANDARD="
+                    && trace["complete"] == true
+            })),
+        "missing resolver-emitted literal trace: {}",
+        child["field_traces"]
+    );
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn bundle_provenance_tracks_incomplete_reference() -> Result<()> {
+    let mut arguments = context_macro_arguments()?;
+    let text = arguments["files"][0]["text"]
+        .as_str()
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing MAIN_FLOW.ini text".into()))?
+        .replace(
+            "*V:6G_TX_TARGET-11AG_BW20_OFDM6_POWER#",
+            "*V:6G_TX_TARGET-MISSING_POWER#",
+        );
+    arguments["files"][0]["text"] = serde_json::json!(text);
+    let report = bundle_report_with_snapshot(arguments, fixture_snapshot()).await?;
+    let child = report["execution"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                row["function"] == "TX_MULTI_VERIFICATION"
+                    && row["file"] == "MACRO_LIST.ini"
+                    && row["call_kind"] == "macro"
+            })
+        })
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing expanded TX row".into()))?;
+    assert!(
+        child["field_traces"]
+            .as_array()
+            .is_some_and(
+                |traces| traces.iter().any(|trace| trace["field"] == "parameters"
+                    && trace["source"] == "macro_parameter"
+                    && trace["complete"] == false)
+            ),
+        "{}",
+        child["field_traces"]
+    );
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn bundle_provenance_respects_redaction() -> Result<()> {
+    let mut arguments = context_macro_arguments()?;
+    arguments["sensitive_values"] = serde_json::json!(["18dBm", "TX_MULTI_VERIFICATION"]);
+    let report = bundle_report_with_snapshot(arguments, fixture_snapshot()).await?;
+    let execution = serde_json::to_string(&report["execution"])
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    assert!(!execution.contains("18dBm"), "{execution}");
+    assert!(!execution.contains("TX_MULTI_VERIFICATION"), "{execution}");
+    assert!(
+        report["execution"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| {
+                row["call_kind"] == "macro"
+                    && row["redacted"] == true
+                    && row["field_traces"].as_array().is_some_and(|traces| {
+                        traces.iter().any(|trace| {
+                            trace["resolved"]
+                                .as_str()
+                                .is_some_and(|value| value.contains("[REDACTED]"))
+                        })
+                    })
+            })),
+        "{}",
+        report["execution"]
+    );
+    Ok(())
 }
 
 #[cfg(feature = "mcp")]
