@@ -35,12 +35,15 @@ export TEST_DATABASE_URL='<disposable test database URL>'
 python deploy/mcp-parity.py --web-repo /path/to/Web_Program_Functions_Database
 ```
 
-The runner builds the web API, applies the web migrations in a temporary schema,
-compares every Function's web readiness with the MCP `list_functions`
-composition flag, and proves exact migration-0015 definition resolution, scoped
-lookup behavior, catalog revision sensitivity, and readiness summary key-gap
-fields. It requires Go, Rust, and Python; never point it at the production
-catalog.
+The runner builds the web API, consumes
+`backend/tests/testdata/mcp-validation-cases.json` from the web checkout to
+compare direct-line diagnostics, applies the web migrations in a temporary
+schema, and compares every Function's web readiness with the MCP
+`list_functions` composition flag. The same run proves exact migration-0015
+definition resolution, scoped lookup behavior, catalog revision sensitivity,
+and readiness summary key-gap fields. Cases marked `requires_bundle` stay out of
+direct-line parity and are covered by the MCP bundle regression. It requires
+Go, Rust, and Python; never point it at the production catalog.
 
 For a disposable production-cutover rehearsal, run:
 
@@ -114,10 +117,10 @@ agent does not access Ubuntu or the production/deployment database.
 | `get_function_readiness` | `device`, `name`, optional `device_scope`; `ready`, `bundle_ready`, or `not_ready` with unaudited keys |
 | `search_catalog` | `query`, optional `kinds`, `limit` (1-100, default 20); ranked Function and definition matches |
 | `list_examples` | Optional `device`, `function`, `query`, `limit`, `cursor`; paged stored Examples |
-| `parse_line` | `line`, optional `device_scope`; splits a line into named fields mapped to definitions, without validating |
+| `parse_line` | `line`, optional `device_scope`; preserves original input, extracts one unambiguous Script assignment, classifies catalog versus MACRO dispatch, and maps named fields to definitions |
 | `suggest_criteria` | `device`, `function`, optional `device_scope`; returns known criteria and examples |
 | `compose_line` | `device`, `function`, `params`, `criteria`, `timeout`, optional `device_scope`, `pass_path`, `fail_path`, `error_code`, `param_sections`, `criteria_sections` |
-| `validate_line` | `line`, optional `device_scope`; returns `valid`, `invalid`, or `incomplete`, original segments, and diagnostics |
+| `validate_line` | `line`, optional `device_scope`; returns `valid`, `invalid`, or `incomplete`, effective segments, input/dispatch context, and diagnostics |
 | `autofix_line` | `line`, optional `device_scope`; previews unambiguous DLL prefix corrections and validates the resulting line |
 | `validate_ini_bundle` | `files`, `selected_flow`, `dialect`, optional `device_scope`, `runtime_bindings`, `sensitive_values`; returns preserved source and layered bundle findings |
 | `autofix_ini_bundle` | Same arguments as `validate_ini_bundle`; returns original and corrected files, device changes, and bundle validation |
@@ -189,6 +192,8 @@ Catalog resources are `application/json`; segments are percent-decoded. Unknown 
 `params` uses canonical dictionary names. `SINGLE` takes a string; `MULTIPLE` takes an array of strings. Defaults are not filled automatically. Requiredness comes from the link. Timeout is an explicit positive integer in milliseconds.
 
 Every script line has seven fields, `device|function|params|criteria|timeout|pass|fail`, or eight with an error code. Pass and fail targets are required for every Function. Convention selects only the payload encoding: convention 1 is raw positional values, convention 2 is `KEY=value` pairs. Composition emits seven fields when the error code is absent or blank and eight otherwise. Error codes are opaque. Validation reports any other width, including five and nine fields, as a `field_count` error and retains every segment.
+
+`parse_line` and `validate_line` can also recognize one quoted Script value or one INI assignment. The response preserves `line`, reports `effective_line`, and records `input_context` plus `dispatch_kind`. This convenience does not turn a wrapper into a valid bundle. Dynamic `MACRO|<target>` lines remain `incomplete` until `validate_ini_bundle` receives the referenced `MACRO_LIST.ini` and data files.
 
 For compatible WiFi metadata, a composition request has this shape:
 
@@ -604,9 +609,12 @@ source order and distinct identities; a branch selecting repeated labels remains
 unknown. Nested/recursive macros are not expanded beyond the direct call and
 report incomplete affected paths.
 
-`execution` records request-local `id`, `call_site`, source location, resolved
-fields, `references` (`resolved` or `unknown`), and `reachability` (`reachable`,
-`unreachable`, or `unknown`). `execution_edges` link these IDs or `terminal:<token>`
+`execution` records request-local `id`, `call_site`, parent execution ID,
+`call_kind`, resolved source location and fields, `references` (`resolved` or
+`unknown`), `field_traces`, and `reachability` (`reachable`, `unreachable`, or
+`unknown`). Trace entries show literal, bundle, indirect, macro-argument,
+macro-criterion, and runtime origins, with the same redaction as the row.
+`execution_edges` link these IDs or `terminal:<token>`
 and retain edge kind and certainty. Reachable means a possible path under the
 supported static graph, never a guaranteed measurement or successful execution.
 Commented rows are absent. A comment is a line whose first non-blank characters

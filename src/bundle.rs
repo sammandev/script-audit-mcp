@@ -488,6 +488,23 @@ fn validate_with_secrets<E: Borrow<Engine>>(
             row.redacted |= redacted != *field;
             *field = redacted;
         }
+        if let Some(macro_name) = &mut row.macro_name {
+            let redacted = redact(macro_name, &secrets);
+            row.redacted |= redacted != *macro_name;
+            *macro_name = redacted;
+        }
+        for trace in &mut row.field_traces {
+            for field in [&mut trace.original, &mut trace.resolved] {
+                let redacted = redact(field, &secrets);
+                row.redacted |= redacted != *field;
+                *field = redacted;
+            }
+            for reference in &mut trace.references {
+                let redacted = redact(reference, &secrets);
+                row.redacted |= redacted != *reference;
+                *reference = redacted;
+            }
+        }
     }
     for issue in &mut diagnostics {
         issue.message = redact(&issue.message, &secrets);

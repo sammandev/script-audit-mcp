@@ -503,7 +503,7 @@ pub enum SnippetLine {
     /// A Script line. Relay it as usable only when `validation.status` is `valid`.
     Checked {
         line: String,
-        validation: crate::model::ValidationReport,
+        validation: Box<crate::model::ValidationReport>,
     },
 }
 
@@ -542,20 +542,30 @@ fn check_snippet(snippet: &str, engine: &crate::Engine) -> Vec<SnippetLine> {
                 return SnippetLine::NotAScriptLine { line: line.into() };
             }
             let validation = engine.validate_line(line, None).unwrap_or_else(|error| {
+                let input_context = crate::script_input::classify_input(line);
+                let effective_line = input_context.effective_line.clone();
                 crate::model::ValidationReport {
+                    line: line.into(),
+                    effective_line: effective_line.clone(),
+                    input_context,
+                    dispatch_kind: crate::macro_dispatch::dispatch_kind(&effective_line),
                     status: crate::model::ValidationStatus::Invalid,
-                    segments: line.split('|').map(str::to_string).collect(),
+                    segments: effective_line.split('|').map(str::to_string).collect(),
                     diagnostics: vec![crate::model::Diagnostic {
                         field: "line".into(),
                         code: error.code().into(),
                         message: error.to_string(),
                         severity: crate::model::Severity::Error,
+                        expected: None,
+                        actual: None,
+                        suggested_tool: None,
+                        suggested_action: None,
                     }],
                 }
             });
             SnippetLine::Checked {
                 line: line.into(),
-                validation,
+                validation: Box::new(validation),
             }
         })
         .collect()

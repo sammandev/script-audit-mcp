@@ -1,0 +1,20 @@
+{
+  "files": [
+    {
+      "name": "MAIN_FLOW.ini",
+      "text": "[TEST FLOW:Normal]\nRUN=\"TX_6G_11AG_BW20_OFDM6\"\n\n[TX_6G_11AG_BW20_OFDM6#ErrCode:TX_VERIFY]\n; // ----- 11AG OFDM6 CH33 -----\n6115_11AG_BW20_OFDM6=\"MACRO|TX_MULTI_VERIFICATION|BAND=6G&STANDARD=11AG&FREQ=6115&BW=20&DATA_RATE=OFDM6&TX_TARGET_POWER=*V:6G_TX_TARGET-11AG_BW20_OFDM6_POWER#|Criteria=6G_TX_11AG_OFDM6_SPEC|500000|QUIT|FAIL\"\n"
+    },
+    {
+      "name": "MACRO_LIST.ini",
+      "text": "[TX_MULTI_VERIFICATION]\nTX_MULTI_VERIFICATION#Retry:3=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1,2,4,8&STANDARD=*V:Macro-Param_STANDARD#&FREQ=*V:Macro-Param_FREQ#&BW=*V:Macro-Param_BW#&DATA_RATE=*V:Macro-Param_DATA_RATE#&TX_TARGET_POWER=*V:Macro-Param_TX_TARGET_POWER#|*V:*V:Macro-Criteria_Criteria##|400000|QUIT|DUT_REMOVE_TX1\"\nDUT_REMOVE_TX1=\"DLLWIFI_TEST|DUT_REMOVE|NULL|NULL|5000|QUIT|FAIL\"\n"
+    },
+    {
+      "name": "TEST_SPEC.ini",
+      "text": "[6G_TX_TARGET]\n11AG_BW20_OFDM6_POWER=18dBm\n\n[6G_TX_11AG_OFDM6_SPEC]\nPOWER=1.5dB\nMASK=0\nEVM=-5dB\nFREQ_ERROR=20PPM\nLO_LEAKAGE=-90~-20PPM\n"
+    }
+  ],
+  "selected_flow": "[TEST FLOW:Normal]",
+  "dialect": "hh5k",
+  "runtime_bindings": [],
+  "sensitive_values": []
+}

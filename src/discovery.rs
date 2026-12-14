@@ -1112,6 +1112,10 @@ pub struct ParsedPayload {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ParsedLine {
     pub line: String,
+    pub effective_line: String,
+    pub input_context: crate::ScriptInputContext,
+    pub dispatch_kind: crate::model::DispatchKind,
+    pub macro_invocation: Option<crate::MacroInvocation>,
     pub status: crate::model::ValidationStatus,
     pub device: Option<String>,
     pub function: Option<String>,
@@ -1132,7 +1136,7 @@ impl Engine {
     /// Splits a Script line and annotates each parameter and criterion with its definition.
     pub fn parse_line(&self, line: &str, device_scope: Option<&str>) -> Result<ParsedLine> {
         let report = self.validate_line(line, device_scope)?;
-        let segments: Vec<&str> = line.trim_end_matches(['\r', '\n']).split('|').collect();
+        let segments: Vec<&str> = report.effective_line.split('|').collect();
         let segment = |index: usize| segments.get(index).map(|value| (*value).to_string());
         let function = match (segments.first(), segments.get(1)) {
             (Some(device), Some(function)) => self.resolve_function(device, function).ok(),
@@ -1156,16 +1160,25 @@ impl Engine {
             });
             parse_payload(raw, criterion, encoding, fields)
         };
+        let macro_invocation = crate::macro_dispatch::parse_invocation(&report.effective_line);
+        let (parameters, criteria) = macro_invocation.as_ref().map_or_else(
+            || (payload(2, false), payload(3, true)),
+            |invocation| (invocation.parameters.clone(), invocation.criteria.clone()),
+        );
         Ok(ParsedLine {
             line: line.into(),
+            effective_line: report.effective_line.clone(),
+            input_context: report.input_context,
+            dispatch_kind: report.dispatch_kind,
+            macro_invocation,
             status: report.status,
             device: segment(0),
             function: segment(1),
             source: function.map(|function| function.source.clone()),
             interface: function.map(|function| function.interface.clone()),
             convention: function.and_then(|function| function.convention),
-            parameters: payload(2, false),
-            criteria: payload(3, true),
+            parameters,
+            criteria,
             timeout: segment(4),
             pass_path: segment(5),
             fail_path: segment(6),

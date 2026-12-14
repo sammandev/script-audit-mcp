@@ -729,15 +729,18 @@ impl McpServer {
     #[tool(
         title = "Validate Script Line",
         output_schema = output_schema::<crate::model::ValidationReport>(),
-        description = "Check a script line against scoped knowledge. Report valid, invalid, or incomplete and preserve original fields; a line needs seven or eight fields. Runtime references are never resolved.",
+        description = "Check raw or one unambiguous INI-wrapped Script input against scoped knowledge. Report valid, invalid, or incomplete with original/effective input and dispatch context; a line needs seven or eight fields. Runtime references are never resolved, and dynamic MACRO targets require validate_ini_bundle.",
         annotations(read_only_hint = true)
     )]
     pub async fn validate_line(
         &self,
         Parameters(request): Parameters<ValidateLineRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
-        let mut fields = request.line.split('|');
-        let target = (!crate::is_commented_line(&request.line)
+        let context = crate::script_input::classify_input(&request.line);
+        let effective_line = context.effective_line.clone();
+        let mut fields = effective_line.split('|');
+        let target = (context.extraction == crate::Extraction::Exact
+            && !crate::is_commented_line(&effective_line)
             && crate::is_supported_line_width(fields.clone().count()))
         .then(|| {
             let device = fields.next().unwrap_or_default().to_string();
@@ -748,13 +751,19 @@ impl McpServer {
             engine.validate_line(&request.line, request.device_scope.as_deref())
         };
         if let Some((device, name)) = target {
-            self.invoke_function_with(
-                device,
-                name,
-                |catalog, device, name| catalog.function_snapshot_without_examples(device, name),
-                validate,
-            )
-            .await
+            if device.eq_ignore_ascii_case("MACRO") && !name.eq_ignore_ascii_case("RUN") {
+                self.invoke_on(|_| Ok(Snapshot::default()), validate).await
+            } else {
+                self.invoke_function_with(
+                    device,
+                    name,
+                    |catalog, device, name| {
+                        catalog.function_snapshot_without_examples(device, name)
+                    },
+                    validate,
+                )
+                .await
+            }
         } else {
             self.invoke_on(|_| Ok(Snapshot::default()), validate).await
         }
@@ -763,19 +772,23 @@ impl McpServer {
     #[tool(
         title = "Parse Script Line",
         output_schema = output_schema::<crate::discovery::ParsedLine>(),
-        description = "Split a Script line into Script device, Function, parameters, criteria, timeout, and flow fields; annotate each parameter and criterion with its resolved definition (scoped, global, or missing). Raw payloads and *V:Section# references are labelled. Includes validate_line diagnostics.",
+        description = "Split raw or one unambiguous INI-wrapped Script input into its effective device, Function or MACRO target, parameters, criteria, timeout, and flow fields. Annotate catalog-linked fields, preserve generic MACRO arguments, label *V:Section# references, and include validate_line diagnostics plus input/dispatch context.",
         annotations(read_only_hint = true)
     )]
     pub async fn parse_line(
         &self,
         Parameters(request): Parameters<ValidateLineRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
-        let mut fields = request.line.split('|');
+        let context = crate::script_input::classify_input(&request.line);
+        let effective_line = context.effective_line.clone();
+        let mut fields = effective_line.split('|');
         let device = fields.next().unwrap_or_default().to_string();
         let name = fields.next().unwrap_or_default().to_string();
         let parse =
             move |engine: Engine| engine.parse_line(&request.line, request.device_scope.as_deref());
-        if name.is_empty() {
+        if name.is_empty()
+            || (device.eq_ignore_ascii_case("MACRO") && !name.eq_ignore_ascii_case("RUN"))
+        {
             self.invoke_on(|_| Ok(Snapshot::default()), parse).await
         } else {
             self.invoke_function_with(
@@ -1130,6 +1143,18 @@ mod tests {
         assert_eq!(
             result.structured_content,
             Some(json!({
+                "line": "SSH|OPEN|DUT@echo|NULL|1|",
+                "effective_line": "SSH|OPEN|DUT@echo|NULL|1|",
+                "input_context": {
+                    "kind": "script_line",
+                    "original": "SSH|OPEN|DUT@echo|NULL|1|",
+                    "row_label": null,
+                    "section_header": null,
+                    "comment": null,
+                    "effective_line": "SSH|OPEN|DUT@echo|NULL|1|",
+                    "extraction": "exact"
+                },
+                "dispatch_kind": "catalog_function",
                 "status": "invalid",
                 "segments": ["SSH", "OPEN", "DUT@echo", "NULL", "1", ""],
                 "diagnostics": [{
@@ -1157,11 +1182,24 @@ mod tests {
                     device_scope: None,
                 }))
                 .await?;
+            let effective_line = line.trim();
             assert_eq!(
                 result.structured_content,
                 Some(json!({
+                    "line": line,
+                    "effective_line": effective_line,
+                    "input_context": {
+                        "kind": "commented_line",
+                        "original": line,
+                        "row_label": null,
+                        "section_header": null,
+                        "comment": null,
+                        "effective_line": effective_line,
+                        "extraction": "exact"
+                    },
+                    "dispatch_kind": "catalog_function",
                     "status": "invalid",
-                    "segments": line.split('|').collect::<Vec<_>>(),
+                    "segments": effective_line.split('|').collect::<Vec<_>>(),
                     "diagnostics": [{
                         "field": "line",
                         "code": "commented_line",
@@ -1682,9 +1720,10 @@ mod tests {
             assert_eq!(result.structured_content, expected);
         }
 
+        let line = format!("{device}|{function}||NULL|1|NEXT|FAIL");
         let result = server
             .validate_line(Parameters(ValidateLineRequest {
-                line: format!("{device}|{function}||NULL|1|NEXT|FAIL"),
+                line: line.clone(),
                 device_scope: None,
             }))
             .await?;
@@ -1692,6 +1731,18 @@ mod tests {
         assert_eq!(
             result.structured_content,
             Some(json!({
+                "line": line,
+                "effective_line": line,
+                "input_context": {
+                    "kind": "script_line",
+                    "original": line,
+                    "row_label": null,
+                    "section_header": null,
+                    "comment": null,
+                    "effective_line": line,
+                    "extraction": "exact"
+                },
+                "dispatch_kind": "catalog_function",
                 "status": "invalid",
                 "segments": [device, function, "", "NULL", "1", "NEXT", "FAIL"],
                 "diagnostics": [
