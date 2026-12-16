@@ -20,6 +20,75 @@ pub(crate) enum Encoding {
     Named,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct BundlePayloads {
+    parameters: Encoding,
+    criteria: Option<Encoding>,
+    parameter_keys: &'static [&'static str],
+    criteria_keys: &'static [&'static str],
+    section_expansion: [bool; 2],
+}
+
+impl BundlePayloads {
+    fn uniform(encoding: Encoding) -> Self {
+        Self {
+            parameters: encoding,
+            criteria: Some(encoding),
+            parameter_keys: &[],
+            criteria_keys: &[],
+            section_expansion: [true, true],
+        }
+    }
+
+    pub(crate) fn encoding(self, criteria: bool) -> Option<Encoding> {
+        if criteria {
+            self.criteria
+        } else {
+            Some(self.parameters)
+        }
+    }
+
+    pub(crate) fn iplas_project() -> Self {
+        Self {
+            parameters: Encoding::Named,
+            criteria: None,
+            parameter_keys: &["Project", "TSP"],
+            criteria_keys: &[],
+            section_expansion: [false, false],
+        }
+    }
+
+    pub(crate) fn osp_proxy() -> Self {
+        Self {
+            parameters: Encoding::Named,
+            criteria: Some(Encoding::Named),
+            parameter_keys: &["FREQ", "ANT", "DUT_ID", "OSP_SWITCH"],
+            criteria_keys: &["POWER_SPEC", "RETRY", "POWER_SHIFT"],
+            section_expansion: [true, false],
+        }
+    }
+}
+
+pub(crate) fn bundle_validation_payloads(function: &Function) -> Option<BundlePayloads> {
+    if function.source == "BUILT-IN"
+        && function.interface.eq_ignore_ascii_case("TEST PROGRAM")
+        && function.name.eq_ignore_ascii_case("CMD_PING")
+    {
+        return Some(BundlePayloads {
+            parameters: Encoding::Raw,
+            criteria: Some(Encoding::Named),
+            parameter_keys: &[],
+            criteria_keys: &["PassN", "TTL", "Connect"],
+            section_expansion: [false, false],
+        });
+    }
+    uniform_bundle_payloads(function)
+}
+
+fn uniform_bundle_payloads(function: &Function) -> Option<BundlePayloads> {
+    bundle_profile(function).map(BundlePayloads::uniform)
+}
+
 pub(crate) fn profile(function: &Function) -> Option<Encoding> {
     if let Some(grammar) = &function.audited_grammar {
         return (grammar.scope == "line")
@@ -108,7 +177,7 @@ enum SupportMode<'a> {
 }
 
 pub(crate) struct BundleGrammar {
-    encoding: Option<Encoding>,
+    payloads: Option<BundlePayloads>,
     support_issues: Vec<Diagnostic>,
     parameters: FieldSyntaxes,
     criteria: FieldSyntaxes,
@@ -118,6 +187,10 @@ type FieldSyntaxes = HashMap<String, FieldSyntax>;
 
 impl BundleGrammar {
     pub(crate) fn new(schema: &FunctionSchema) -> Self {
+        Self::with_payloads(schema, uniform_bundle_payloads(&schema.function))
+    }
+
+    pub(crate) fn with_payloads(schema: &FunctionSchema, payloads: Option<BundlePayloads>) -> Self {
         let syntax = |fields: &[Field]| {
             fields
                 .iter()
@@ -126,7 +199,7 @@ impl BundleGrammar {
                 .collect()
         };
         let mut grammar = Self {
-            encoding: bundle_profile(&schema.function),
+            payloads,
             support_issues: Vec::new(),
             parameters: syntax(&schema.parameters),
             criteria: syntax(&schema.criteria),
@@ -136,7 +209,19 @@ impl BundleGrammar {
     }
 
     pub(crate) fn encoding(&self) -> Option<Encoding> {
-        self.encoding
+        self.payloads
+            .filter(|payloads| Some(payloads.parameters) == payloads.criteria)
+            .map(|payloads| payloads.parameters)
+    }
+
+    pub(crate) fn field_encoding(&self, criteria: bool) -> Option<Encoding> {
+        self.payloads
+            .and_then(|payloads| payloads.encoding(criteria))
+    }
+
+    pub(crate) fn allows_section_expansion(&self, criteria: bool) -> bool {
+        self.payloads
+            .is_none_or(|payloads| payloads.section_expansion[usize::from(criteria)])
     }
 
     pub(crate) fn support_issues(&self) -> &[Diagnostic] {
@@ -152,9 +237,6 @@ impl BundleGrammar {
         self.support_issues
             .iter()
             .filter(move |issue| {
-                if self.encoding != Some(Encoding::Named) {
-                    return true;
-                }
                 let Some((prefix, name)) = issue.field.split_once('.') else {
                     return true;
                 };
@@ -163,6 +245,9 @@ impl BundleGrammar {
                     "criteria" => (&schema.criteria, criteria),
                     _ => return true,
                 };
+                if self.field_encoding(prefix == "criteria") != Some(Encoding::Named) {
+                    return true;
+                }
                 fields
                     .iter()
                     .find(|field| field.name == name)
@@ -209,11 +294,13 @@ impl BundleGrammar {
 fn support_issues_for(schema: &FunctionSchema, mut mode: SupportMode<'_>) -> Vec<Diagnostic> {
     let bundle = matches!(mode, SupportMode::Bundle(_));
     let mut issues = Vec::new();
-    let encoding = match &mode {
-        SupportMode::Line | SupportMode::Listing(_) => profile(&schema.function),
-        SupportMode::Bundle(grammar) => grammar.encoding(),
+    let payloads = match &mode {
+        SupportMode::Line | SupportMode::Listing(_) => {
+            profile(&schema.function).map(BundlePayloads::uniform)
+        }
+        SupportMode::Bundle(grammar) => grammar.payloads,
     };
-    let Some(encoding) = encoding else {
+    let Some(payloads) = payloads else {
         return vec![diagnostic(
             "function",
             "unsupported_grammar",
@@ -221,11 +308,11 @@ fn support_issues_for(schema: &FunctionSchema, mut mode: SupportMode<'_>) -> Vec
             Severity::Incomplete,
         )];
     };
-    if encoding == Encoding::Raw && schema.parameters.len() != 1 {
+    if payloads.parameters == Encoding::Raw && schema.parameters.len() != 1 {
         issues.push(diagnostic(
             "params",
             "unsupported_grammar",
-            "audited SSH operations require one payload definition",
+            "the raw parameter profile requires one payload definition",
             Severity::Incomplete,
         ));
     }
@@ -233,6 +320,14 @@ fn support_issues_for(schema: &FunctionSchema, mut mode: SupportMode<'_>) -> Vec
         ("params", &schema.parameters),
         ("criteria", &schema.criteria),
     ] {
+        let Some(encoding) = payloads.encoding(prefix == "criteria") else {
+            continue;
+        };
+        let corpus_keys = if prefix == "criteria" {
+            payloads.criteria_keys
+        } else {
+            payloads.parameter_keys
+        };
         if encoding == Encoding::Raw && fields.len() > 1 {
             issues.push(diagnostic(
                 prefix,
@@ -284,8 +379,11 @@ fn support_issues_for(schema: &FunctionSchema, mut mode: SupportMode<'_>) -> Vec
                 })
             });
             if encoding == Encoding::Named
-                && !audited_key
-                    .unwrap_or_else(|| known_key(&field.name, prefix == "criteria") || bundle_key)
+                && !corpus_keys.contains(&field.name.as_str())
+                && !audited_key.unwrap_or_else(|| {
+                    corpus_keys.is_empty()
+                        && (known_key(&field.name, prefix == "criteria") || bundle_key)
+                })
             {
                 issues.push(diagnostic(
                     &key,

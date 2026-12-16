@@ -44,6 +44,16 @@ Findings are grouped into `structure`, `control_flow`, `references`, and `catalo
 - Resolved execution rows carry `parent_execution_id`, `call_kind`, `macro_name`, and `field_traces`. A trace names the field, original and resolved text, reference tokens, source (`literal`, `bundle_reference`, `indirect_reference`, `macro_parameter`, `macro_criterion`, or `runtime`), and whether resolution completed.
 - `call_kind` is `root`, `macro`, or `deferred`. A MACRO child row points back to the parent's execution ID. This provenance does not assert that the external engine ran it.
 
+## Function-owned payloads
+
+Bundle validation supports these corpus-observed shapes without changing the line tools or authoring templates:
+
+- `TEST PROGRAM|CMD_PING` uses opaque PARAM and named CRITERIA. Command punctuation stays literal.
+- `IPLAS|WRITE_DATA` checks a named project payload against its catalog links with `NULL` criteria and timeout, or matches the literal `Type|Offline` pair with a positive decimal timeout. Other combinations report `CATALOG_VARIANT_UNCHECKED`.
+- `DLLOSP#PROXY|VERIFICATION_TX_POWER` checks named PARAM and CRITERIA. PARAM may include sections that expand to assignments. The PROXY profile does not apply to `DLLOSP` or other modes.
+
+These profiles still require the Function to exist in the catalog. Typed field checks use its linked definitions. Resolved whole-section substitutions outside the slots audited by these profiles report `CATALOG_SECTION_EXPANSION_UNCHECKED`. Scalar references use the normal resolver. The observed forms are not runtime verification.
+
 ## Plans and drafts
 
 `compare_plan_to_bundle` checks structured test-plan requirements against a bundle for an explicit `flow_variant` (`normal` or `sampling`). `compose_ini_bundle` returns a read-only draft and diff for the station named in `plan.station`, with reviewed base, settings, and templates bound to that station. Missing limits, settings, or unsupported encodings appear as blockers. Export needs separate user approval.

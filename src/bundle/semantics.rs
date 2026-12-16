@@ -24,6 +24,8 @@ pub struct ExecutionFieldTrace {
     pub references: Vec<String>,
     pub source: &'static str,
     pub complete: bool,
+    #[serde(skip)]
+    pub(super) whole_section: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1014,7 +1016,7 @@ impl Resolver<'_, '_> {
             let literal = &rest[..start];
             output.push_str(literal);
             if !literal.is_empty() {
-                self.record_trace(field, literal, literal, Vec::new(), "literal", true);
+                self.record_literal_trace(field, literal, true);
             }
             rest = &rest[start..];
             self.steps += 1;
@@ -1102,18 +1104,25 @@ impl Resolver<'_, '_> {
             } else {
                 self.lookup(spec, site, field)
             };
-            let resolved_trace = replacement.as_deref().unwrap_or(token);
-            for source in reference_sources(token) {
-                self.record_trace(
-                    field,
-                    token,
-                    resolved_trace,
-                    vec![token.into()],
-                    source,
-                    replacement.is_some(),
-                );
+            if let Some(events) = &mut self.trace_events {
+                let (resolved, whole_section) = replacement
+                    .as_ref()
+                    .map_or((token, false), |(value, whole_section)| {
+                        (value.as_str(), *whole_section)
+                    });
+                for source in reference_sources(token) {
+                    events.push(ExecutionFieldTrace {
+                        field: field.into(),
+                        original: token.into(),
+                        resolved: resolved.into(),
+                        references: vec![token.into()],
+                        source,
+                        complete: replacement.is_some(),
+                        whole_section,
+                    });
+                }
             }
-            if let Some(replacement) = replacement {
+            if let Some((replacement, _)) = replacement {
                 self.bytes += replacement.len();
                 if self.bytes > MAX_TOTAL_RESOLVED_BYTES {
                     self.issue(site, field, "REFERENCE_LIMIT", true);
@@ -1132,7 +1141,7 @@ impl Resolver<'_, '_> {
         }
         output.push_str(rest);
         if !rest.is_empty() && had_reference {
-            self.record_trace(field, rest, rest, Vec::new(), "literal", complete);
+            self.record_literal_trace(field, rest, complete);
         }
         if output.len() > MAX_RESOLVED_BYTES {
             self.issue(site, field, "REFERENCE_LIMIT", true);
@@ -1141,28 +1150,26 @@ impl Resolver<'_, '_> {
         (output, complete)
     }
 
-    fn record_trace(
-        &mut self,
-        field: &str,
-        original: &str,
-        resolved: &str,
-        references: Vec<String>,
-        source: &'static str,
-        complete: bool,
-    ) {
+    fn record_literal_trace(&mut self, field: &str, literal: &str, complete: bool) {
         if let Some(events) = &mut self.trace_events {
             events.push(ExecutionFieldTrace {
                 field: field.into(),
-                original: original.into(),
-                resolved: resolved.into(),
-                references,
-                source,
+                original: literal.into(),
+                resolved: literal.into(),
+                references: Vec::new(),
+                source: "literal",
                 complete,
+                whole_section: false,
             });
         }
     }
 
-    fn lookup(&mut self, spec: &str, site: ReferenceSite<'_>, field: &str) -> Option<String> {
+    fn lookup(
+        &mut self,
+        spec: &str,
+        site: ReferenceSite<'_>,
+        field: &str,
+    ) -> Option<(String, bool)> {
         let (header, key) = spec
             .split_once('-')
             .map_or((spec, None), |(header, key)| (header, Some(key)));
@@ -1211,7 +1218,7 @@ impl Resolver<'_, '_> {
             if value.is_none() {
                 self.issue(site, field, code, unsupported);
             }
-            return value;
+            return value.map(|value| (value, false));
         }
         if self.runtime_writes_unknown {
             self.issue(site, field, "RUNTIME_VALUE_UNCHECKED", true);
@@ -1277,11 +1284,12 @@ impl Resolver<'_, '_> {
                 .collect::<Vec<_>>()
                 .join("&")
         };
-        if has_reference(&value) {
+        let value = if has_reference(&value) {
             self.resolve_nested(&value, site, field)
         } else {
             Some(value)
-        }
+        };
+        value.map(|value| (value, key.is_none()))
     }
 
     fn resolve_nested(

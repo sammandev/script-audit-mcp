@@ -325,6 +325,12 @@ Definitions never supply missing defaults. Bundle width, timeout, branch, and
 Error code rules remain separate from the seven/eight-field single-line contract;
 raw SSH payloads retain literal `&` and `=` characters.
 
+Three corpus-backed bundle profiles exercise independent PARAM and CRITERIA
+encoding, per-row variants, and mode-specific selection: `TEST PROGRAM|CMD_PING`,
+`IPLAS|WRITE_DATA`, and `DLLOSP#PROXY|VERIFICATION_TX_POWER`. See the
+[INI bundle dialects](resources/docs/ini-bundle-dialects.md) for their exact
+scope and unchecked diagnostics. They do not enable new composition profiles.
+
 Unknown or ambiguous Functions and missing required inputs are errors. Orphan
 links, insufficient definitions, unsupported profiles, and unknown named criteria
 remain explicit incomplete checks. This stricter bundle treatment of unknown

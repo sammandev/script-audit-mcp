@@ -10838,6 +10838,277 @@ async fn bundle_catalog_checks_resolved_macro_contexts_static_values_and_raw_pay
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
+async fn bundle_catalog_checks_raw_ping_parameters_and_named_criteria() -> Result<()> {
+    let mut snapshot = fixture_snapshot();
+    snapshot.functions.push(Function {
+        source: "BUILT-IN".into(),
+        interface: "TEST PROGRAM".into(),
+        name: "CMD_PING".into(),
+        convention: Some(1),
+        ..Function::default()
+    });
+    let field = |name: &str, kind: &str| Definition {
+        name: name.into(),
+        device_name: "TEST PROGRAM".into(),
+        kind: kind.into(),
+        cardinality: "SINGLE".into(),
+        value_pattern: "<value>".into(),
+        ..Definition::default()
+    };
+    let link = |name: &str| Link {
+        name: name.into(),
+        function_source: "BUILT-IN".into(),
+        function_name: "CMD_PING".into(),
+        device_name: "TEST PROGRAM".into(),
+        position: None,
+        required: true,
+    };
+    snapshot
+        .parameter_definitions
+        .push(field("COMMAND", "string"));
+    snapshot.parameter_links.push(link("COMMAND"));
+    for (name, kind) in [("PassN", "int"), ("TTL", "int"), ("Connect", "string")] {
+        snapshot.criteria_definitions.push(field(name, kind));
+        snapshot.criteria_links.push(link(name));
+    }
+    let command = "ping 192.0.2.1 -n 3 & echo a=b,ok";
+    for (criteria, expected, issue_code) in [
+        ("PassN=3&TTL=64&Connect=TRUE", "valid", None),
+        (
+            "PassN=3&TTL=64&TTL=65&Connect=TRUE",
+            "invalid",
+            Some("duplicate_key"),
+        ),
+        (
+            "PassN=3&TTL=bad&Connect=TRUE",
+            "invalid",
+            Some("type_violation"),
+        ),
+        (
+            "PassN=3&TTL&Connect=TRUE",
+            "invalid",
+            Some("invalid_assignment"),
+        ),
+    ] {
+        let line = format!("Test Program|CMD_PING|{command}|{criteria}|20000|QUIT|FAIL");
+        let text = format!("[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"{line}\"\n");
+        let report = bundle_report_with_snapshot(bundle_arguments(&text), snapshot.clone()).await?;
+        assert_eq!(report["layers"]["catalog"], expected, "{report}");
+        assert_eq!(report["execution"][0]["parameters"], command);
+        if let Some(code) = issue_code {
+            assert!(
+                report["diagnostics"]
+                    .as_array()
+                    .is_some_and(
+                        |issues| issues.iter().any(|issue| issue["layer"] == "catalog"
+                            && issue["line"] == 4
+                            && issue["code"] == code)
+                    ),
+                "{report}"
+            );
+        } else {
+            assert_eq!(
+                Engine::new(snapshot.clone())
+                    .validate_line(&line, None)?
+                    .status,
+                ValidationStatus::Incomplete
+            );
+        }
+    }
+    for (params, expected) in [
+        ("*V:Settings-Command#", "valid"),
+        ("*V:Settings#", "incomplete"),
+    ] {
+        let text = format!(
+            "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"Test Program|CMD_PING|{params}|PassN=3&TTL=64&Connect=TRUE|20000|QUIT|FAIL\"\n"
+        );
+        let mut arguments = bundle_arguments(&text);
+        arguments["files"].as_array_mut()
+            .ok_or_else(|| script_audit_mcp::Error::Knowledge("fixture files missing".into()))?
+            .push(serde_json::json!({"name":"RD_SETTING.ini", "text":format!("[Settings]\nCommand={command}\n")}));
+        let report = bundle_report_with_snapshot(arguments, snapshot.clone()).await?;
+        assert_eq!(report["layers"]["catalog"], expected, "{report}");
+        assert_eq!(report["layers"]["references"], "valid", "{report}");
+        assert_eq!(report["source_files"][0]["text"], text);
+        assert_eq!(
+            report["diagnostics"]
+                .as_array()
+                .is_some_and(|issues| issues.iter().any(|issue| issue["code"]
+                    == "CATALOG_SECTION_EXPANSION_UNCHECKED"
+                    && issue["field"] == "params")),
+            expected == "incomplete",
+            "{report}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn bundle_catalog_selects_iplas_write_data_shape_per_row() -> Result<()> {
+    let mut snapshot = fixture_snapshot();
+    snapshot.functions.push(Function {
+        source: "BUILT-IN".into(),
+        interface: "IPLAS".into(),
+        name: "WRITE_DATA".into(),
+        convention: Some(1),
+        ..Function::default()
+    });
+    for name in ["Project", "TSP"] {
+        snapshot.parameter_definitions.push(Definition {
+            name: name.into(),
+            device_name: "IPLAS".into(),
+            kind: "string".into(),
+            cardinality: "SINGLE".into(),
+            value_pattern: "<value>".into(),
+            ..Definition::default()
+        });
+        snapshot.parameter_links.push(Link {
+            name: name.into(),
+            function_source: "BUILT-IN".into(),
+            function_name: "WRITE_DATA".into(),
+            device_name: "IPLAS".into(),
+            position: None,
+            required: true,
+        });
+    }
+    let named = "Project=HH5K&TSP=Wireless_Test_2_5G|NULL|NULL";
+    let raw = "Type|Offline|5000";
+    for (first, second, expected, code) in [
+        (named, raw, "valid", None),
+        (raw, named, "valid", None),
+        (
+            "Project=HH5K&Project=HH5K&TSP=Wireless_Test_2_5G|NULL|NULL",
+            raw,
+            "invalid",
+            Some("duplicate_key"),
+        ),
+        (
+            named,
+            "Type|Offline|NULL",
+            "incomplete",
+            Some("CATALOG_VARIANT_UNCHECKED"),
+        ),
+        (
+            raw,
+            "Project=HH5K&TSP=Wireless_Test_2_5G|Offline|5000",
+            "incomplete",
+            Some("CATALOG_VARIANT_UNCHECKED"),
+        ),
+    ] {
+        let text = format!(
+            "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"IPLAS|WRITE_DATA|{first}|NEXT|FAIL\"\nB=\"IPLAS|WRITE_DATA|{second}|QUIT|FAIL\"\n"
+        );
+        let report = bundle_report_with_snapshot(bundle_arguments(&text), snapshot.clone()).await?;
+        assert_eq!(report["layers"]["catalog"], expected, "{report}");
+        assert_eq!(report["source_files"][0]["text"], text);
+        if let Some(code) = code {
+            assert!(
+                report["diagnostics"].as_array().is_some_and(|issues| issues
+                    .iter()
+                    .any(|issue| issue["layer"] == "catalog" && issue["code"] == code)),
+                "{report}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn bundle_catalog_keeps_osp_proxy_payloads_mode_specific() -> Result<()> {
+    let mut snapshot = fixture_snapshot();
+    snapshot.functions.push(Function {
+        source: "DLL".into(),
+        interface: "OSP".into(),
+        name: "VERIFICATION_TX_POWER".into(),
+        convention: Some(2),
+        ..Function::default()
+    });
+    for (criteria, name, kind) in [
+        (false, "FREQ", "string"),
+        (false, "ANT", "string"),
+        (true, "POWER_SPEC", "string"),
+        (true, "RETRY", "int"),
+    ] {
+        let (definitions, links) = if criteria {
+            (
+                &mut snapshot.criteria_definitions,
+                &mut snapshot.criteria_links,
+            )
+        } else {
+            (
+                &mut snapshot.parameter_definitions,
+                &mut snapshot.parameter_links,
+            )
+        };
+        definitions.push(Definition {
+            name: name.into(),
+            device_name: "OSP".into(),
+            kind: kind.into(),
+            cardinality: "SINGLE".into(),
+            value_pattern: "<value>".into(),
+            ..Definition::default()
+        });
+        links.push(Link {
+            name: name.into(),
+            function_source: "DLL".into(),
+            function_name: "VERIFICATION_TX_POWER".into(),
+            device_name: "OSP".into(),
+            position: None,
+            required: true,
+        });
+    }
+    let text = concat!(
+        "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\n",
+        "A=\"DLLOSP#PROXY|VERIFICATION_TX_POWER|FREQ=2442MHZ&*V:ProxySetup#|POWER_SPEC=5&RETRY=3|20000|NEXT|FAIL\"\n",
+        "B=\"DLLOSP|VERIFICATION_TX_POWER|FREQ=2442MHZ&ANT=ANT_1|POWER_SPEC=5&RETRY=3|20000|NEXT|FAIL\"\n",
+        "C=\"DLLOSP#QUICK|VERIFICATION_TX_POWER|FREQ=2442MHZ&ANT=ANT_1|POWER_SPEC=5&RETRY=3|20000|QUIT|FAIL\"\n",
+    );
+    for (setup, expected, duplicate) in [
+        ("[ProxySetup]\nANT=ANT_1\n", "incomplete", false),
+        ("[ProxySetup]\nANT=ANT_1\nFREQ=2442MHZ\n", "invalid", true),
+    ] {
+        let mut arguments = bundle_arguments(text);
+        arguments["files"]
+            .as_array_mut()
+            .ok_or_else(|| script_audit_mcp::Error::Knowledge("fixture files missing".into()))?
+            .push(serde_json::json!({"name":"RD_SETTING.ini", "text":setup}));
+        let report = bundle_report_with_snapshot(arguments, snapshot.clone()).await?;
+        assert_eq!(report["layers"]["catalog"], expected, "{report}");
+        let catalog = report["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|issue| issue["layer"] == "catalog")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            catalog.iter().filter(|issue| issue["row"] == "A").count(),
+            usize::from(duplicate),
+            "{report}"
+        );
+        assert_eq!(
+            catalog.iter().any(|issue| issue["row"] == "A"
+                && issue["code"] == "duplicate_key"
+                && issue["field"] == "params.FREQ"),
+            duplicate,
+            "{report}"
+        );
+        for row in ["B", "C"] {
+            assert!(
+                catalog
+                    .iter()
+                    .any(|issue| issue["row"] == row && issue["code"] == "unsupported_grammar"),
+                "{report}"
+            );
+        }
+        assert_eq!(report["execution"][0]["device"], "DLLOSP#PROXY");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
 async fn bundle_catalog_keeps_unaudited_dispatch_suffixes_incomplete() -> Result<()> {
     for (mode, ant, expected) in [
         ("UNPROVEN", "15", "incomplete"),

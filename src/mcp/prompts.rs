@@ -69,7 +69,11 @@ const SPECS: [Spec; 7] = [
         description: "Validate supplied INI bundle files for one flow and explain every finding by layer.",
         arguments: &[
             SELECTED_FLOW,
-            ("dialect", "Bundle dialect: standard or checker_legacy.", true),
+            (
+                "dialect",
+                "Bundle dialect: standard or checker_legacy.",
+                true,
+            ),
             DEVICE_SCOPE,
         ],
         any_of: &[],

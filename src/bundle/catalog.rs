@@ -7,6 +7,52 @@ use crate::{
 
 use super::{BundleDiagnostic, ExecutionRow, semantics::has_reference};
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Variant {
+    Default,
+    IplasProject,
+    IplasOffline,
+    UncheckedIplas,
+    OspProxy,
+}
+
+impl Variant {
+    fn for_row(source: &str, interface: &str, mode: Option<&str>, row: &ExecutionRow) -> Self {
+        if source == "DLL"
+            && interface.eq_ignore_ascii_case("OSP")
+            && row.function.eq_ignore_ascii_case("VERIFICATION_TX_POWER")
+            && mode == Some("PROXY")
+        {
+            return Self::OspProxy;
+        }
+        if source != "BUILT-IN"
+            || !interface.eq_ignore_ascii_case("IPLAS")
+            || !row.function.eq_ignore_ascii_case("WRITE_DATA")
+        {
+            return Self::Default;
+        }
+        match (
+            row.parameters.as_str(),
+            row.criteria.as_str(),
+            row.timeout.as_str(),
+        ) {
+            ("Type", "Offline", timeout) if timeout.parse::<u64>().is_ok_and(|value| value > 0) => {
+                Self::IplasOffline
+            }
+            (params, "NULL", "NULL")
+                if params.split('&').any(|entry| {
+                    entry
+                        .split_once('=')
+                        .is_some_and(|(key, _)| matches!(key, "Project" | "TSP"))
+                }) =>
+            {
+                Self::IplasProject
+            }
+            _ => Self::UncheckedIplas,
+        }
+    }
+}
+
 pub(super) fn validate(
     engine: &Engine,
     execution: &[ExecutionRow],
@@ -19,7 +65,7 @@ pub(super) fn validate(
             continue;
         }
         let mut issues = Vec::new();
-        let device = if row
+        let (device, mode) = if row
             .device
             .get(..3)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("dll"))
@@ -28,9 +74,9 @@ pub(super) fn validate(
             if !matches!(mode, "QUICK" | "PROXY") {
                 issues.push(grammar::diagnostic("device", "CATALOG_DISPATCH_UNCHECKED", "Function identity is resolved separately; the supplied dispatch mode remains unaudited.", Severity::Incomplete));
             }
-            device
+            (device, Some(mode))
         } else {
-            &row.device
+            (row.device.as_str(), None)
         };
         if has_reference(device) || has_reference(&row.function) {
             diagnostics.push(
@@ -45,24 +91,40 @@ pub(super) fn validate(
             );
             continue;
         }
+        let mut variant = Variant::Default;
         let resolved = match device_target(device) {
             Ok((source, interface)) => {
-                match schemas.entry(function_lookup_key(source, interface, &row.function)) {
+                variant = Variant::for_row(source, interface, mode, row);
+                let key = (
+                    function_lookup_key(source, interface, &row.function),
+                    variant,
+                );
+                match schemas.entry(key) {
                     Entry::Occupied(cached) => Ok(cached.into_mut()),
                     Entry::Vacant(slot) => {
                         engine
                             .resolve_function(device, &row.function)
                             .map(|function| {
+                                let payloads = match variant {
+                                    Variant::Default => {
+                                        grammar::bundle_validation_payloads(function)
+                                    }
+                                    Variant::IplasProject => {
+                                        Some(grammar::BundlePayloads::iplas_project())
+                                    }
+                                    Variant::IplasOffline | Variant::UncheckedIplas => None,
+                                    Variant::OspProxy => Some(grammar::BundlePayloads::osp_proxy()),
+                                };
                                 slot.insert(
                                     engine
                                         .linked_schema(function, scope)
                                         .map(|schema| {
-                                            let grammar = grammar::BundleGrammar::new(&schema);
+                                            let grammar = grammar::BundleGrammar::with_payloads(
+                                                &schema, payloads,
+                                            );
                                             (schema, grammar)
                                         })
-                                        .map_err(|error| {
-                                            (grammar::bundle_profile(function), error)
-                                        }),
+                                        .map_err(|error| (payloads, error)),
                                 )
                             })
                     }
@@ -77,6 +139,15 @@ pub(super) fn validate(
             Err(error) => Err((None, error)),
         };
         match prepared {
+            Ok(_) if variant == Variant::IplasOffline => {}
+            Ok(_) if variant == Variant::UncheckedIplas => {
+                issues.push(grammar::diagnostic(
+                    "function",
+                    "CATALOG_VARIANT_UNCHECKED",
+                    "No audited IPLAS WRITE_DATA bundle variant matches the PARAM, CRITERIA, and TIMEOUT fields.",
+                    Severity::Incomplete,
+                ));
+            }
             Ok((schema, grammar)) => {
                 issues.extend(grammar.payload_support_issues(
                     schema,
@@ -87,12 +158,37 @@ pub(super) fn validate(
                     (row.parameters.as_str(), schema.parameters.as_slice(), false),
                     (row.criteria.as_str(), schema.criteria.as_slice(), true),
                 ] {
+                    let (trace_field, diagnostic_field) = if criteria {
+                        ("criteria", "criteria")
+                    } else {
+                        ("parameters", "params")
+                    };
+                    if !grammar.allows_section_expansion(criteria)
+                        && row
+                            .field_traces
+                            .iter()
+                            .any(|trace| trace.field == trace_field && trace.whole_section)
+                    {
+                        issues.push(grammar::diagnostic(
+                            diagnostic_field,
+                            "CATALOG_SECTION_EXPANSION_UNCHECKED",
+                            "This field profile does not audit whole-section substitutions.",
+                            Severity::Incomplete,
+                        ));
+                        continue;
+                    }
+                    if variant == Variant::IplasProject && criteria {
+                        continue;
+                    }
                     validate_payload(raw, fields, grammar, criteria, &mut issues);
                 }
             }
-            Err((encoding, error)) => {
-                if encoding == Some(grammar::Encoding::Named) {
+            Err((payloads, error)) => {
+                if let Some(payloads) = payloads {
                     for (raw, criteria) in [(&row.parameters, false), (&row.criteria, true)] {
+                        if payloads.encoding(criteria) != Some(grammar::Encoding::Named) {
+                            continue;
+                        }
                         for assignment in raw.split('&') {
                             validate_unresolved_assignment(assignment, criteria, &mut issues);
                         }
@@ -169,7 +265,7 @@ fn validate_payload(
 ) {
     let prefix = if criteria { "criteria" } else { "params" };
     let raw = if raw == "NULL" { "" } else { raw };
-    let Some(encoding) = grammar.encoding() else {
+    let Some(encoding) = grammar.field_encoding(criteria) else {
         if raw.is_empty() {
             for field in fields.iter().filter(|field| field.required) {
                 issues.push(grammar::diagnostic(

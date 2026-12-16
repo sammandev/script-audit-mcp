@@ -334,7 +334,10 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
             && !source.revision.trim().is_empty()
     }) || station.trim().is_empty()
     {
-        blockers.push("Reviewed controlling requirements and an explicit station identity are required.".into());
+        blockers.push(
+            "Reviewed controlling requirements and an explicit station identity are required."
+                .into(),
+        );
         allowed = false;
     }
     let (conflicts, decisions) = plan::resolve_conflicts(&request.comparison.plan, &mut blockers);
