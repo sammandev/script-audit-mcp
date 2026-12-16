@@ -1108,15 +1108,10 @@ pub struct ParsedPayload {
     pub section_references: Vec<String>,
 }
 
-/// A Script line split into its fields and annotated with resolved definitions.
+/// Catalog-linked annotations for one validated Script line.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct ParsedLine {
-    pub line: String,
-    pub effective_line: String,
-    pub input_context: crate::ScriptInputContext,
-    pub dispatch_kind: crate::model::DispatchKind,
+pub struct ParsedLineFields {
     pub macro_invocation: Option<crate::MacroInvocation>,
-    pub status: crate::model::ValidationStatus,
     pub device: Option<String>,
     pub function: Option<String>,
     pub source: Option<String>,
@@ -1128,8 +1123,28 @@ pub struct ParsedLine {
     pub pass_path: Option<String>,
     pub fail_path: Option<String>,
     pub error_code: Option<String>,
+}
+
+/// A Script line split into its fields and annotated with resolved definitions.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ParsedLine {
+    pub line: String,
+    pub effective_line: String,
+    pub input_context: crate::ScriptInputContext,
+    pub dispatch_kind: crate::model::DispatchKind,
+    #[serde(flatten)]
+    pub fields: ParsedLineFields,
+    pub status: crate::model::ValidationStatus,
     /// The same diagnostics `validate_line` reports.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl std::ops::Deref for ParsedLine {
+    type Target = ParsedLineFields;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
 }
 
 impl Engine {
@@ -1170,20 +1185,46 @@ impl Engine {
             effective_line: report.effective_line.clone(),
             input_context: report.input_context,
             dispatch_kind: report.dispatch_kind,
-            macro_invocation,
+            fields: ParsedLineFields {
+                macro_invocation,
+                device: segment(0),
+                function: segment(1),
+                source: function.map(|function| function.source.clone()),
+                interface: function.map(|function| function.interface.clone()),
+                convention: function.and_then(|function| function.convention),
+                parameters,
+                criteria,
+                timeout: segment(4),
+                pass_path: segment(5),
+                fail_path: segment(6),
+                error_code: segment(7),
+            },
             status: report.status,
-            device: segment(0),
-            function: segment(1),
-            source: function.map(|function| function.source.clone()),
-            interface: function.map(|function| function.interface.clone()),
-            convention: function.and_then(|function| function.convention),
-            parameters,
-            criteria,
-            timeout: segment(4),
-            pass_path: segment(5),
-            fail_path: segment(6),
-            error_code: segment(7),
             diagnostics: report.diagnostics,
+        })
+    }
+
+    /// Validates a Script line and optionally enriches the same report with field annotations.
+    pub fn validate_line_with_fields(
+        &self,
+        line: &str,
+        device_scope: Option<&str>,
+    ) -> Result<crate::model::ValidationReport> {
+        let parsed = self.parse_line(line, device_scope)?;
+        let segments = parsed
+            .effective_line
+            .split('|')
+            .map(str::to_string)
+            .collect();
+        Ok(crate::model::ValidationReport {
+            line: parsed.line,
+            effective_line: parsed.effective_line,
+            input_context: parsed.input_context,
+            dispatch_kind: parsed.dispatch_kind,
+            status: parsed.status,
+            segments,
+            diagnostics: parsed.diagnostics,
+            parsed: Some(parsed.fields),
         })
     }
 }

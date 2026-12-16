@@ -561,6 +561,7 @@ fn check_snippet(snippet: &str, engine: &crate::Engine) -> Vec<SnippetLine> {
                         suggested_tool: None,
                         suggested_action: None,
                     }],
+                    parsed: None,
                 }
             });
             SnippetLine::Checked {

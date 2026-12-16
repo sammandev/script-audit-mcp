@@ -19,26 +19,26 @@ pub struct McpServer {
 }
 
 /// Sent in `initialize` so clients learn the domain vocabulary and tool order up front.
-pub const INSTRUCTIONS: &str = "Read-only knowledge of test-script Functions; composes and validates Script lines and INI bundles without executing anything.
+pub const INSTRUCTIONS: &str = "Read-only knowledge of test-script Functions. Composes and validates Script lines and INI bundles without executing anything.
 
 Vocabulary:
-- Script device: the first field of a Script line, e.g. `SSH` or `DLLWIFI_TEST`. DLL Functions take a `DLL` prefix; an optional `#MODE` suffix (e.g. `DLLQSPR#QUICK`) selects an execution mode. Discovery tools also accept a bare Interface name as an alias.
-- Device scope: the Device name on definitions, links, and Examples; blank means Global. A scoped definition overrides the Global one. It is not the Script device.
-- Script line: `device|function|params|criteria|timeout|pass|fail`, with an optional eighth `error_code` field. Every line has seven or eight fields; any other width is an error. Convention 1 Functions take raw positional values, convention 2 Functions take `KEY=value` pairs. Use `NULL` for no criteria.
+- Script device: the first field of a Script line, e.g. `SSH` or `DLLWIFI_TEST`. DLL Functions take a `DLL` prefix. An optional `#MODE` suffix (e.g. `DLLQSPR#QUICK`) selects an execution mode. Discovery tools also accept a bare Interface name as an alias.
+- Device scope: the Device name on definitions, links, and Examples. Blank means Global. A scoped definition overrides the Global one. It is not the Script device.
+- Script line: `device|function|params|criteria|timeout|pass|fail`, with an optional eighth `error_code` field. Every line has seven or eight fields. Any other width is an error. Convention 1 Functions take raw positional values, and convention 2 Functions take `KEY=value` pairs. Use `NULL` for no criteria.
 
 Recommended order:
-1. `catalog_info` for the contract and cache revision; `list_devices` and `get_device` to find a Script device.
+1. Use `catalog_info` for the contract and cache revision. Use `list_devices` and `get_device` to find a Script device.
 2. `list_functions`, `search_catalog`, or `get_function_readiness` to choose a ready Function.
-3. `get_function` (or `list_function_fields`, `get_definition`) for parameters, criteria, and Examples; `suggest_criteria` and `list_examples` for patterns.
-4. `compose_line` to build a line, then `validate_line` or `parse_line` to check one. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview. For INI files use `validate_ini_bundle`, `compose_ini_bundle`, and `compare_plan_to_bundle`.
+3. Use `get_function` (or `list_function_fields`, `get_definition`) for parameters, criteria, and Examples. Use `list_examples` for broader paged example searches.
+4. Use `compose_line` to build a line, then `validate_line` to check it. Set `include_fields` to true when annotated field details are needed. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview. For INI files use `validate_ini_bundle`, `compose_ini_bundle`, and `compare_plan_to_bundle`.
 
-Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log, `search_troubleshooting` finds them by device, function, category, project, or text (`list_troubleshooting_facets` lists the keys), and `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it; when no guide matches, say so instead of guessing a root cause.
+Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log. `search_troubleshooting` finds them by device, function, category, project, or text (`list_troubleshooting_facets` lists the keys). `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it. When no guide matches, say so instead of guessing a root cause.
 
 Resources: read `docs://script-grammar`, `docs://script-devices`, and `docs://ini-bundle-dialects` for the line and bundle rules. `catalog://` resources (see resources/templates/list) return the same JSON as the matching discovery tools.
 
 Prompts: `compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, `troubleshoot-failing-line`, and `diagnose-dut-issue` script these workflows step by step.
 
-Errors return `isError: true` with a structured `error.code` (e.g. `unknown_device` with `candidates`); correct the input and retry.";
+Errors return `isError: true` with a structured `error.code` (e.g. `unknown_device` with `candidates`). Correct the input and retry.";
 
 #[tool_handler]
 impl ServerHandler for McpServer {
@@ -163,9 +163,8 @@ pub struct GetFunctionRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SuggestCriteriaRequest {
-    pub device: String,
-    pub function: String,
+pub struct AutofixLineRequest {
+    pub line: String,
     pub device_scope: Option<String>,
 }
 
@@ -174,6 +173,9 @@ pub struct SuggestCriteriaRequest {
 pub struct ValidateLineRequest {
     pub line: String,
     pub device_scope: Option<String>,
+    /// Include catalog-linked parameter and criteria annotations in the report.
+    #[serde(default)]
+    pub include_fields: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -282,7 +284,7 @@ impl McpServer {
     #[tool(
         title = "List Functions",
         output_schema = device_output_schema::<crate::discovery::FunctionPage>(),
-        description = "List catalog Functions with Script device, readiness (ready, bundle_ready, not_ready), conventions, categories, and composition support. Optional AND filters: device (a Script device token, not a Device scope), category, execution_phase, composable_only. Page with limit and the returned next_cursor; select row keys with fields.",
+        description = "List catalog Functions with Script device, readiness (ready, bundle_ready, not_ready), conventions, categories, and composition support. Optional AND filters: device (a Script device token, not a Device scope), category, execution_phase, composable_only. Page with limit and the returned next_cursor. Select row keys with fields.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_functions(
@@ -450,7 +452,7 @@ impl McpServer {
     #[tool(
         title = "Search Troubleshooting Guides",
         output_schema = output_schema::<crate::troubleshooting::SearchPage>(),
-        description = "Find engineer-written troubleshooting guides for DUT test failures. Optional filters: device (Script device, Interface, or a device key from list_troubleshooting_facets; guides that apply to every device are always included and marked `global`, and an empty device returns only those), function, category and project keys (see list_troubleshooting_facets), and text (every word must appear in the title, description, symptom, root cause, final solution, or notes). Returns summaries; call get_troubleshooting_guide for the full guide. limit 1-100 (default 20). Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
+        description = "Find engineer-written troubleshooting guides for DUT test failures. Optional filters: device (a Script device, Interface, or device key from list_troubleshooting_facets), function, category and project keys (see list_troubleshooting_facets), and text (every word must appear in the title, description, symptom, root cause, final solution, or notes). Guides that apply to every device are always included and marked `global`. An empty device returns only those. Returns summaries. Call get_troubleshooting_guide for the full guide. limit 1-100 (default 20). Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
         annotations(read_only_hint = true)
     )]
     pub async fn search_troubleshooting(
@@ -475,7 +477,7 @@ impl McpServer {
     #[tool(
         title = "Match Troubleshooting Log",
         output_schema = output_schema::<crate::troubleshooting::LogMatches>(),
-        description = "Rank troubleshooting guides against a failing test log. A guide matches when one of its recorded log indicator lines appears in `log` (case-insensitive, whitespace collapsed, numbers compared exactly). Pass the failing Script `line`, or `device` and `function`, to add context. `confidence` is `strong` (indicator found and the guide is for this device), `partial` (indicator found), or `context_only` (no indicator found; same device and function only, a candidate to check, not a diagnosis). `matched_indicators` quotes the evidence. limit 1-50 (default 10). Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
+        description = "Rank troubleshooting guides against a failing test log. A guide matches when one of its recorded log indicator lines appears in `log` (case-insensitive, whitespace collapsed, numbers compared exactly). Pass the failing Script `line`, or `device` and `function`, to add context. `confidence` is `strong` (indicator found and the guide is for this device), `partial` (indicator found), or `context_only` (no indicator found). With `context_only`, the same device and function make it a candidate to check, not a diagnosis. `matched_indicators` quotes the evidence. limit 1-50 (default 10). Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
         annotations(read_only_hint = true)
     )]
     pub async fn match_troubleshooting_log(
@@ -548,7 +550,7 @@ impl McpServer {
     #[tool(
         title = "Search Catalog",
         output_schema = output_schema::<crate::discovery::SearchResults>(),
-        description = "Search Function, parameter, and criterion names and descriptions (case-insensitive; every term must match). Name matches rank above description matches. Optional kinds filter; limit 1-100 (default 20).",
+        description = "Search Function, parameter, and criterion names and descriptions. Matching is case-insensitive, and every term must match. Name matches rank above description matches. Optional kinds filter. limit 1-100 (default 20).",
         annotations(read_only_hint = true)
     )]
     pub async fn search_catalog(
@@ -650,28 +652,6 @@ impl McpServer {
     }
 
     #[tool(
-        title = "Suggest Criteria",
-        output_schema = device_output_schema::<crate::model::CriteriaSuggestions>(),
-        description = "Read known criteria definitions and recorded usage examples without inventing thresholds.",
-        annotations(read_only_hint = true)
-    )]
-    pub async fn suggest_criteria(
-        &self,
-        Parameters(request): Parameters<SuggestCriteriaRequest>,
-    ) -> std::result::Result<CallToolResult, ErrorData> {
-        let name = request.function.clone();
-        self.invoke_device(
-            request.device,
-            Alias::Accept,
-            move |catalog, device| catalog.function_snapshot(device, &name),
-            move |engine, device| {
-                engine.suggest_criteria(device, &request.function, request.device_scope.as_deref())
-            },
-        )
-        .await
-    }
-
-    #[tool(
         title = "Compose Script Line",
         output_schema = output_schema::<crate::model::ComposeResult>(),
         description = "Compose a validated seven-field script line, or eight with an error code, using an audited profile. Pass and fail targets are required. SINGLE values are strings and MULTIPLE values are string arrays. This tool never executes scripts.",
@@ -705,7 +685,7 @@ impl McpServer {
     )]
     pub async fn autofix_line(
         &self,
-        Parameters(request): Parameters<ValidateLineRequest>,
+        Parameters(request): Parameters<AutofixLineRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
         self.invoke_catalog(move |catalog| {
             let interfaces = catalog.interfaces()?;
@@ -729,7 +709,7 @@ impl McpServer {
     #[tool(
         title = "Validate Script Line",
         output_schema = output_schema::<crate::model::ValidationReport>(),
-        description = "Check raw or one unambiguous INI-wrapped Script input against scoped knowledge. Report valid, invalid, or incomplete with original/effective input and dispatch context; a line needs seven or eight fields. Runtime references are never resolved, and dynamic MACRO targets require validate_ini_bundle.",
+        description = "Check raw or one unambiguous INI-wrapped Script input against scoped knowledge. Report valid, invalid, or incomplete with original/effective input and dispatch context. Set include_fields to true to add annotated device, Function, MACRO, parameter, criteria, timeout, and flow fields. A line needs seven or eight fields. Runtime references are never resolved, and dynamic MACRO targets require validate_ini_bundle.",
         annotations(read_only_hint = true)
     )]
     pub async fn validate_line(
@@ -739,7 +719,7 @@ impl McpServer {
         let context = crate::script_input::classify_input(&request.line);
         let effective_line = context.effective_line.clone();
         let mut fields = effective_line.split('|');
-        let target = (context.extraction == crate::Extraction::Exact
+        let target = ((request.include_fields || context.extraction == crate::Extraction::Exact)
             && !crate::is_commented_line(&effective_line)
             && crate::is_supported_line_width(fields.clone().count()))
         .then(|| {
@@ -748,7 +728,11 @@ impl McpServer {
             (device, name)
         });
         let validate = move |engine: Engine| {
-            engine.validate_line(&request.line, request.device_scope.as_deref())
+            if request.include_fields {
+                engine.validate_line_with_fields(&request.line, request.device_scope.as_deref())
+            } else {
+                engine.validate_line(&request.line, request.device_scope.as_deref())
+            }
         };
         if let Some((device, name)) = target {
             if device.eq_ignore_ascii_case("MACRO") && !name.eq_ignore_ascii_case("RUN") {
@@ -766,38 +750,6 @@ impl McpServer {
             }
         } else {
             self.invoke_on(|_| Ok(Snapshot::default()), validate).await
-        }
-    }
-
-    #[tool(
-        title = "Parse Script Line",
-        output_schema = output_schema::<crate::discovery::ParsedLine>(),
-        description = "Split raw or one unambiguous INI-wrapped Script input into its effective device, Function or MACRO target, parameters, criteria, timeout, and flow fields. Annotate catalog-linked fields, preserve generic MACRO arguments, label *V:Section# references, and include validate_line diagnostics plus input/dispatch context.",
-        annotations(read_only_hint = true)
-    )]
-    pub async fn parse_line(
-        &self,
-        Parameters(request): Parameters<ValidateLineRequest>,
-    ) -> std::result::Result<CallToolResult, ErrorData> {
-        let context = crate::script_input::classify_input(&request.line);
-        let effective_line = context.effective_line.clone();
-        let mut fields = effective_line.split('|');
-        let device = fields.next().unwrap_or_default().to_string();
-        let name = fields.next().unwrap_or_default().to_string();
-        let parse =
-            move |engine: Engine| engine.parse_line(&request.line, request.device_scope.as_deref());
-        if name.is_empty()
-            || (device.eq_ignore_ascii_case("MACRO") && !name.eq_ignore_ascii_case("RUN"))
-        {
-            self.invoke_on(|_| Ok(Snapshot::default()), parse).await
-        } else {
-            self.invoke_function_with(
-                device,
-                name,
-                |catalog, device, name| catalog.function_snapshot_without_examples(device, name),
-                parse,
-            )
-            .await
         }
     }
 
@@ -824,7 +776,7 @@ impl McpServer {
     #[tool(
         title = "Autofix INI Bundle",
         output_schema = output_schema::<rmcp::model::JsonObject>(),
-        description = "Preview unambiguous repairs in supplied INI files — quoting, Script device and Function typos, control-token case, branch targets, and malformed #Retry label suffixes — then validate the resulting bundle. Never writes or executes scripts.",
+        description = "Preview unambiguous repairs in supplied INI files, including quoting, Script device and Function typos, control-token case, branch targets, and malformed #Retry label suffixes. Then validate the resulting bundle. Never writes or executes scripts.",
         annotations(read_only_hint = true)
     )]
     pub async fn autofix_ini_bundle(
@@ -865,7 +817,7 @@ impl McpServer {
     #[tool(
         title = "Compose INI Bundle",
         output_schema = output_schema::<rmcp::model::JsonObject>(),
-        description = "Compose a read-only reviewed-base INI draft from sourced requirements and approved templates. Returns exact draft/input identities, draft contents, diffs, validation, coverage, blockers and optional unauthenticated approval-claim metadata. Client human approval is required before client export; never writes, executes or packages scripts.",
+        description = "Compose a read-only reviewed-base INI draft from sourced requirements and approved templates. Returns exact draft/input identities, draft contents, diffs, validation, coverage, blockers and optional unauthenticated approval-claim metadata. Client human approval is required before client export. Never writes, executes or packages scripts.",
         annotations(read_only_hint = true)
     )]
     pub async fn compose_ini_bundle(
@@ -1042,6 +994,89 @@ mod tests {
         }
     }
 
+    fn assert_protocol_text(label: &str, text: &str) {
+        assert!(!text.contains(';'), "{label} contains a semicolon");
+        assert!(!text.contains('\u{2014}'), "{label} contains an em dash");
+    }
+
+    fn assert_protocol_json(label: &str, value: &serde_json::Value) {
+        match value {
+            serde_json::Value::String(text) => assert_protocol_text(label, text),
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    assert_protocol_json(label, value);
+                }
+            }
+            serde_json::Value::Object(values) => {
+                for value in values.values() {
+                    assert_protocol_json(label, value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn protocol_descriptions_and_content_avoid_special_punctuation()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        assert_protocol_text("server instructions", INSTRUCTIONS);
+
+        let source = include_str!("mcp.rs");
+        for (index, description) in source.split("description = \"").skip(1).enumerate() {
+            let end = description
+                .find("\",")
+                .ok_or("unterminated tool description")?;
+            assert_protocol_text(&format!("tool description {index}"), &description[..end]);
+        }
+
+        assert_protocol_json("resource list", &serde_json::to_value(resources::list())?);
+        assert_protocol_json(
+            "resource template list",
+            &serde_json::to_value(resources::templates())?,
+        );
+        assert_protocol_json("prompt list", &serde_json::to_value(prompts::list())?);
+
+        let prompt_inputs = [
+            (
+                "compose-test-step",
+                json!({"device": "SSH", "goal": "open"}),
+            ),
+            (
+                "explain-script-line",
+                json!({"line": "SSH|OPEN|DUT@open|NULL|1|NEXT|FAIL"}),
+            ),
+            (
+                "review-ini-bundle",
+                json!({"selected_flow": "[TEST FLOW:Normal]", "dialect": "hh5k"}),
+            ),
+            (
+                "plan-to-bundle",
+                json!({"selected_flow": "[TEST FLOW:Normal]", "flow_variant": "normal"}),
+            ),
+            ("audit-function-readiness", json!({"device": "SSH"})),
+            (
+                "troubleshoot-failing-line",
+                json!({"line": "SSH|OPEN|DUT@open|NULL|1|NEXT|FAIL"}),
+            ),
+            ("diagnose-dut-issue", json!({"log": "fixture failed"})),
+        ];
+        for (name, arguments) in prompt_inputs {
+            let result = prompts::get(name, Some(serde_json::from_value(arguments)?))?;
+            assert_protocol_json(&format!("prompt {name}"), &serde_json::to_value(result)?);
+        }
+
+        let server = McpServer::new(Arc::new(UnavailableCatalog));
+        for uri in [
+            "docs://script-grammar",
+            "docs://script-devices",
+            "docs://ini-bundle-dialects",
+        ] {
+            let result = resources::read(&server, uri).await?;
+            assert_protocol_json(uri, &serde_json::to_value(result)?);
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bundle_preflight_errors_skip_catalog()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -1138,6 +1173,7 @@ mod tests {
             .validate_line(Parameters(ValidateLineRequest {
                 line: "SSH|OPEN|DUT@echo|NULL|1|".into(),
                 device_scope: None,
+                include_fields: false,
             }))
             .await?;
         assert_eq!(
@@ -1180,6 +1216,7 @@ mod tests {
                 .validate_line(Parameters(ValidateLineRequest {
                     line: line.into(),
                     device_scope: None,
+                    include_fields: false,
                 }))
                 .await?;
             let effective_line = line.trim();
@@ -1703,13 +1740,6 @@ mod tests {
                     device_scope: None,
                 }))
                 .await?,
-            server
-                .suggest_criteria(Parameters(SuggestCriteriaRequest {
-                    device: device.into(),
-                    function: function.into(),
-                    device_scope: None,
-                }))
-                .await?,
             server.compose_line(Parameters(compose)).await?,
         ];
         let expected = Some(json!({ "error": {
@@ -1725,6 +1755,7 @@ mod tests {
             .validate_line(Parameters(ValidateLineRequest {
                 line: line.clone(),
                 device_scope: None,
+                include_fields: false,
             }))
             .await?;
         assert_ne!(result.is_error, Some(true));

@@ -179,7 +179,7 @@ fn unknown_script_devices_suggest_close_script_devices() -> Result<()> {
             vec!["DLLWIFI_TEST".to_string()]
         )
     );
-    let missing_function = engine.suggest_criteria("SSH", "MISSING", None).map(|_| ());
+    let missing_function = engine.get_function("SSH", "MISSING", None).map(|_| ());
     assert!(
         missing_function
             .as_ref()
@@ -1509,18 +1509,9 @@ fn examples_follow_case_insensitive_function_resolution() -> Result<()> {
     );
     for name in ["TX_MULTI_VERIFICATION", "tx_multi_verification"] {
         let schema = engine.get_function("DLLWIFI_TEST", name, None)?;
-        let suggestions = engine.suggest_criteria("DLLWIFI_TEST", name, None)?;
         let expected = [&canonical.script, &lowercase.script];
         assert_eq!(
             schema
-                .examples
-                .iter()
-                .map(|example| &example.script)
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(
-            suggestions
                 .examples
                 .iter()
                 .map(|example| &example.script)
@@ -1537,10 +1528,6 @@ fn examples_follow_case_insensitive_function_resolution() -> Result<()> {
     for name in ["TX_MULTI_VERIFICATION", "tx_multi_verification"] {
         assert!(matches!(
             engine.get_function("DLLWIFI_TEST", name, None),
-            Err(script_audit_mcp::Error::AmbiguousFunction(_))
-        ));
-        assert!(matches!(
-            engine.suggest_criteria("DLLWIFI_TEST", name, None),
             Err(script_audit_mcp::Error::AmbiguousFunction(_))
         ));
     }
@@ -1565,8 +1552,6 @@ fn examples_match_stored_function_key_case_insensitively() -> Result<()> {
     for name in ["TX_MULTI_VERIFICATION", "tx_multi_verification"] {
         let schema = engine.get_function("DLLWIFI_TEST", name, None)?;
         assert_eq!(schema.examples.len(), 3);
-        let suggestions = engine.suggest_criteria("DLLWIFI_TEST", name, None)?;
-        assert_eq!(suggestions.examples.len(), 3);
     }
     Ok(())
 }
@@ -1628,21 +1613,21 @@ fn empty_device_scope_is_invalid_input() -> Result<()> {
 }
 
 #[test]
-fn suggest_criteria_returns_known_patterns_and_examples() -> Result<()> {
-    let suggestions = fixture().suggest_criteria("DLLWIFI_TEST", "TX_MULTI_VERIFICATION", None)?;
-    assert_eq!(suggestions.criteria.len(), 1);
-    assert_eq!(suggestions.criteria[0].name, "POWER");
-    let definition = suggestions.criteria[0]
+fn get_function_returns_known_criteria_patterns_and_examples() -> Result<()> {
+    let schema = fixture().get_function("DLLWIFI_TEST", "TX_MULTI_VERIFICATION", None)?;
+    assert_eq!(schema.criteria.len(), 1);
+    assert_eq!(schema.criteria[0].name, "POWER");
+    let definition = schema.criteria[0]
         .definition
         .as_ref()
         .ok_or_else(|| script_audit_mcp::Error::Knowledge("fixture criterion is missing".into()))?;
     assert_eq!(definition.value_pattern, "<power>dB");
-    assert_eq!(suggestions.examples.len(), 1);
+    assert_eq!(schema.examples.len(), 1);
     Ok(())
 }
 
 #[test]
-fn suggest_criteria_ignores_ambiguous_parameter_definitions() -> Result<()> {
+fn get_function_reports_ambiguous_parameter_definitions() -> Result<()> {
     let mut snapshot = fixture_snapshot();
     snapshot.parameter_definitions.push(Definition {
         device_name: "wifi_test".into(),
@@ -1656,19 +1641,11 @@ fn suggest_criteria_ignores_ambiguous_parameter_definitions() -> Result<()> {
         engine.get_function(device, name, None),
         Err(script_audit_mcp::Error::Knowledge(message)) if message == "ambiguous definition for ANT"
     ));
-    let suggestions = engine.suggest_criteria(device, name, None)?;
-    assert_eq!(suggestions.criteria.len(), 1);
-    assert_eq!(suggestions.criteria[0].name, "POWER");
-    assert_eq!(suggestions.examples.len(), 1);
-    assert_eq!(
-        suggestions.examples[0].script,
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|"
-    );
     Ok(())
 }
 
 #[test]
-fn suggest_criteria_preserves_criteria_and_scope_errors() {
+fn get_function_preserves_criteria_and_scope_errors() {
     let mut snapshot = fixture_snapshot();
     for scope in ["WIFI_TEST", "wifi_test"] {
         snapshot.criteria_definitions.push(Definition {
@@ -1681,11 +1658,11 @@ fn suggest_criteria_preserves_criteria_and_scope_errors() {
     let name = "TX_MULTI_VERIFICATION";
 
     assert!(matches!(
-        engine.suggest_criteria(device, name, None),
+        engine.get_function(device, name, None),
         Err(script_audit_mcp::Error::Knowledge(message)) if message == "ambiguous definition for POWER"
     ));
     assert!(matches!(
-        engine.suggest_criteria(device, name, Some("WIFI_TEST ")),
+        engine.get_function(device, name, Some("WIFI_TEST ")),
         Err(script_audit_mcp::Error::InvalidInput { field, .. }) if field == "device_scope"
     ));
 }
@@ -2861,7 +2838,7 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
     let failed = |error: rmcp::ErrorData| script_audit_mcp::Error::Knowledge(error.to_string());
 
     let tools = McpServer::tool_router().list_all();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 22);
     let mut schemas = BTreeMap::new();
     for tool in &tools {
         assert!(
@@ -2936,21 +2913,16 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
             server.list_functions(args(json!({"device": "SSH"}))?).await,
         ),
         (
-            "suggest_criteria",
-            server
-                .suggest_criteria(args(
-                    json!({"device": "DLLWIFI_TEST", "function": "TX_MULTI_VERIFICATION"}),
-                )?)
-                .await,
-        ),
-        (
             "compose_line",
             server.compose_line(Parameters(wifi_request())).await,
         ),
         (
             "validate_line",
             server
-                .validate_line(args(json!({"line": "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL"}))?)
+                .validate_line(args(json!({
+                    "line": "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL",
+                    "include_fields": true
+                }))?)
                 .await,
         ),
         (
@@ -2963,12 +2935,6 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
             "autofix_ini_bundle",
             server
                 .autofix_ini_bundle(args(bundle_arguments("[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nSTEP=\"WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|\"\n"))?)
-                .await,
-        ),
-        (
-            "parse_line",
-            server
-                .parse_line(args(json!({"line": "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL"}))?)
                 .await,
         ),
     ];
@@ -3015,11 +2981,42 @@ async fn mcp_catalog_tool_returns_structured_data() -> Result<()> {
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
+async fn mcp_validate_line_optionally_includes_annotated_fields() -> Result<()> {
+    use rmcp::handler::server::wrapper::Parameters;
+    use script_audit_mcp::mcp::{McpServer, ValidateLineRequest};
+    use serde_json::json;
+
+    let server = McpServer::new(std::sync::Arc::new(MemoryCatalog));
+    let request = serde_json::from_value::<ValidateLineRequest>(json!({
+        "line": "SSH|OPEN|DUT@echo|NULL|1|NEXT|FAIL",
+        "include_fields": true
+    }))
+    .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    let result = server
+        .validate_line(Parameters(request))
+        .await
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    let content = result
+        .structured_content
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing validation output".into()))?;
+
+    assert_eq!(content["status"], "valid");
+    assert_eq!(content["segments"][0], "SSH");
+    assert_eq!(content["device"], "SSH");
+    assert_eq!(content["function"], "OPEN");
+    assert_eq!(
+        content["parameters"]["fields"][0]["name"],
+        "SESSION_PAYLOAD"
+    );
+    assert_eq!(content["criteria"]["encoding"], "null");
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
 async fn mcp_tools_preserve_schemas_lines_and_typed_errors() -> Result<()> {
     use rmcp::handler::server::wrapper::Parameters;
-    use script_audit_mcp::mcp::{
-        GetFunctionRequest, McpServer, SuggestCriteriaRequest, ValidateLineRequest,
-    };
+    use script_audit_mcp::mcp::{GetFunctionRequest, McpServer, ValidateLineRequest};
     let server = McpServer::new(std::sync::Arc::new(MemoryCatalog));
     let schema = server
         .get_function(Parameters(GetFunctionRequest {
@@ -3035,16 +3032,8 @@ async fn mcp_tools_preserve_schemas_lines_and_typed_errors() -> Result<()> {
             .as_ref()
             .is_some_and(|value| value["parameters"][0]["definition"]["cardinality"] == "MULTIPLE")
     );
-    let criteria = server
-        .suggest_criteria(Parameters(SuggestCriteriaRequest {
-            device: "DLLWIFI_TEST".into(),
-            function: "TX_MULTI_VERIFICATION".into(),
-            device_scope: None,
-        }))
-        .await
-        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
     assert!(
-        criteria
+        schema
             .structured_content
             .as_ref()
             .is_some_and(|value| value["criteria"][0]["name"] == "POWER")
@@ -3062,6 +3051,7 @@ async fn mcp_tools_preserve_schemas_lines_and_typed_errors() -> Result<()> {
         .validate_line(Parameters(ValidateLineRequest {
             line: line.into(),
             device_scope: None,
+            include_fields: false,
         }))
         .await
         .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
@@ -3838,9 +3828,12 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         let listed = receive(&mut input).await?;
         let tools = listed["result"]["tools"].as_array()
             .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing tool discovery result".into()))?;
-        assert_eq!(tools.len(), 24);
-        for name in ["catalog_info", "list_devices", "get_device", "list_function_fields", "get_definition", "find_functions_using", "search_catalog", "list_examples", "parse_line", "list_functions", "get_function", "get_function_readiness", "suggest_criteria", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle", "search_troubleshooting", "match_troubleshooting_log", "get_troubleshooting_guide", "list_troubleshooting_facets"] {
+        assert_eq!(tools.len(), 22);
+        for name in ["catalog_info", "list_devices", "get_device", "list_function_fields", "get_definition", "find_functions_using", "search_catalog", "list_examples", "list_functions", "get_function", "get_function_readiness", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle", "search_troubleshooting", "match_troubleshooting_log", "get_troubleshooting_guide", "list_troubleshooting_facets"] {
             assert!(tools.iter().any(|tool| tool["name"] == name && tool["annotations"]["readOnlyHint"] == true));
+        }
+        for removed in ["parse_line", "suggest_criteria"] {
+            assert!(tools.iter().all(|tool| tool["name"] != removed));
         }
         // deploy/update.sh fails release verification when the smoke script's tool set drifts.
         let smoke = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/mcp_smoke.py"))?;
@@ -3933,9 +3926,8 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         for (index, (name, arguments)) in [
             ("list_functions", json!({"device":"SSH"})),
             ("get_function", json!({"device":"DLLWIFI_TEST","name":"TX_MULTI_VERIFICATION"})),
-            ("suggest_criteria", json!({"device":"DLLWIFI_TEST","function":"TX_MULTI_VERIFICATION"})),
             ("compose_line", serde_json::to_value(wifi_request()).map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?),
-            ("validate_line", json!({"line":"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|"})),
+            ("validate_line", json!({"line":"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|","include_fields":true})),
         ].into_iter().enumerate() {
             let request_id = index + 3;
             send(&mut output, json!({"jsonrpc":"2.0","id":request_id,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await?;
@@ -12393,12 +12385,12 @@ mod database {
     }
 
     #[test]
-    fn db_suggest_criteria_reads_known_patterns() -> Result<()> {
+    fn db_get_function_reads_known_criteria_patterns() -> Result<()> {
         let fixture = FixtureDatabase::new()?;
         assert_eq!(
             fixture
                 .engine()?
-                .suggest_criteria("DLLWIFI_TEST", "TX_MULTI_VERIFICATION", None)?
+                .get_function("DLLWIFI_TEST", "TX_MULTI_VERIFICATION", None)?
                 .criteria[0]
                 .name,
             "POWER"

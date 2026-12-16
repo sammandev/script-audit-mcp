@@ -120,12 +120,6 @@ pub struct FunctionSchema {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct CriteriaSuggestions {
-    pub criteria: Vec<Field>,
-    pub examples: Vec<Example>,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Value {
@@ -249,4 +243,6 @@ pub struct ValidationReport {
     pub status: ValidationStatus,
     pub segments: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub parsed: Option<crate::discovery::ParsedLineFields>,
 }

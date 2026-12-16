@@ -21,9 +21,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::num::IntErrorKind;
 
 use model::{
-    ComposeRequest, ComposeResult, CriteriaInput, CriteriaSuggestions, Definition, Diagnostic,
-    Field, Function, FunctionSchema, Link, OwnedDefinition, Severity, Snapshot, ValidationReport,
-    ValidationStatus,
+    ComposeRequest, ComposeResult, CriteriaInput, Definition, Diagnostic, Field, Function,
+    FunctionSchema, Link, OwnedDefinition, Severity, Snapshot, ValidationReport, ValidationStatus,
 };
 pub(crate) use script_checker::parser::common::is_comment as is_commented_line;
 
@@ -476,20 +475,6 @@ impl Engine {
         ))
     }
 
-    pub fn suggest_criteria(
-        &self,
-        device: &str,
-        function: &str,
-        device_scope: Option<&str>,
-    ) -> Result<CriteriaSuggestions> {
-        let function = self.resolve_function(device, function)?;
-        let scope = resolve_device_scope(function, device_scope)?;
-        Ok(CriteriaSuggestions {
-            criteria: self.linked_criteria(function, &scope)?,
-            examples: self.function_examples(function, &scope),
-        })
-    }
-
     pub fn get_function(
         &self,
         device: &str,
@@ -903,5 +888,6 @@ fn validation_report(
         status,
         segments,
         diagnostics,
+        parsed: None,
     }
 }

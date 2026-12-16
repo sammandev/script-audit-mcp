@@ -297,8 +297,8 @@ Restarted HTTP sessions require client reinitialization.
 
 Retest through the live MCP connection after deployment:
 
-1. `get_function` must return the reviewed definitions and matching scoped links;
-  `suggest_criteria` must agree with its criteria and recorded examples.
+1. `get_function` must return the reviewed definitions, matching scoped links,
+  criteria, and recorded examples.
 2. `validate_ini_bundle` must accept the reviewed Wi-Fi TX values and still reject
   unknown keys, invalid rates, invalid antenna masks, and out-of-range values.
 3. `compare_plan_to_bundle` must locate reachable matching TX evidence, with

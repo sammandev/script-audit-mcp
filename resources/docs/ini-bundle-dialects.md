@@ -1,16 +1,16 @@
 # INI bundle dialects
 
-An INI bundle is a set of logical files that together define a test station's flow. `validate_ini_bundle`, `compare_plan_to_bundle`, and `compose_ini_bundle` take the files as text; nothing is executed or written to disk. Every request names its `dialect` explicitly.
+An INI bundle is a set of logical files that together define a test station's flow. `validate_ini_bundle`, `compare_plan_to_bundle`, and `compose_ini_bundle` take the files as text. Nothing is executed or written to disk. Every request names its `dialect` explicitly.
 
 ## Files
 
 - `MAIN_FLOW.ini` is required. It holds the `[TEST FLOW:<name>]` sections and the sections they call.
-- `MACRO_LIST.ini` is needed to check `MACRO` targets; without it, macro rows are unchecked.
+- `MACRO_LIST.ini` is needed to check `MACRO` targets. Without it, macro rows are unchecked.
 - Composition needs all six files: `MAIN_FLOW.ini`, `MACRO_LIST.ini`, `FACTORY_SETTING.ini`, `PARAMETER_LIST.ini`, `RD_SETTING.ini`, and `TEST_SPEC.ini`.
 - File names are unique case-insensitively and use only ASCII letters, digits, `_`, `-`, or `.`.
 - `selected_flow` names the flow to analyse, such as `[TEST FLOW:Normal]`.
 
-Each row is `LABEL = "DEVICE|FUNCTION|PARAMETER|CRITERIA|TIMEOUT|PASS|FAIL|ERROR_CODE"`. The quoted value is a Script line; see `docs://script-grammar`.
+Each row is `LABEL = "DEVICE|FUNCTION|PARAMETER|CRITERIA|TIMEOUT|PASS|FAIL|ERROR_CODE"`. The quoted value is a Script line. See `docs://script-grammar`.
 
 ## `hh5k`
 
@@ -20,7 +20,7 @@ The current station dialect, and the only one `compose_ini_bundle` supports.
 - Timeout is decimal digits (zero allowed) or `NULL`. This is looser than `compose_line`, which needs a positive integer.
 - Pass and fail targets are a label in the same section or an uppercase control token: `NEXT`, `QUIT`, `FAIL`, `PASS`, or `END`. Mixed-case tokens are an error.
 - A nonempty error code must be `ERRCODE:<token>` or `ErrorCode:<token>` (case-insensitive). Its meaning stays opaque.
-- Dispatch suffixes `#QUICK` and `#PROXY` are known; others are preserved and unchecked.
+- Dispatch suffixes `#QUICK` and `#PROXY` are known. Others are preserved and unchecked.
 - Embedded double quotes inside the outer quotes are literal payload bytes. A missing closing quote is invalid.
 
 ## `checker_legacy`
@@ -36,10 +36,10 @@ Matches the older script checker for historical bundles.
 Findings are grouped into `structure`, `control_flow`, `references`, and `catalog` layers, each `valid`, `invalid`, or `incomplete`.
 
 - `*V:` references resolve against the supplied files, including indirect references, up to a depth of 16. Deeper chains and cycles report `REFERENCE_LIMIT`.
-- Values written at runtime report `RUNTIME_VALUE_UNCHECKED`; supply `runtime_bindings` for known values.
+- Values written at runtime report `RUNTIME_VALUE_UNCHECKED`. Supply `runtime_bindings` for known values.
 - `sensitive_values` are redacted from the report.
 - Resolved execution rows carry `parent_execution_id`, `call_kind`, `macro_name`, and `field_traces`. A trace names the field, original and resolved text, reference tokens, source (`literal`, `bundle_reference`, `indirect_reference`, `macro_parameter`, `macro_criterion`, or `runtime`), and whether resolution completed. Trace values use the same redaction as the execution row.
-- `call_kind` is `root`, `macro`, or `deferred`. A MACRO child row points back to the parent's execution ID; this provenance does not assert that the external engine ran it.
+- `call_kind` is `root`, `macro`, or `deferred`. A MACRO child row points back to the parent's execution ID. This provenance does not assert that the external engine ran it.
 
 ## Plans and drafts
 

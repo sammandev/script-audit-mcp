@@ -1186,6 +1186,7 @@ mod tests {
             runtime.block_on(server.validate_line(Parameters(ValidateLineRequest {
                 line: line.into(),
                 device_scope: None,
+                include_fields: false,
             })))
         };
         for line in [
@@ -1212,7 +1213,7 @@ mod tests {
     #[test]
     #[cfg(feature = "mcp")]
     fn postgres_validation_does_not_read_examples() -> Result<()> {
-        use crate::mcp::{McpServer, SuggestCriteriaRequest, ValidateLineRequest};
+        use crate::mcp::{GetFunctionRequest, McpServer, ValidateLineRequest};
         use rmcp::handler::server::wrapper::Parameters;
 
         let fixture = Fixture::new()?;
@@ -1236,6 +1237,7 @@ mod tests {
                 runtime.block_on(server.validate_line(Parameters(ValidateLineRequest {
                     line: line.into(),
                     device_scope: None,
+                    include_fields: false,
                 })));
             let bundle_report =
                 runtime.block_on(server.validate_ini_bundle(Parameters(bundle.clone())));
@@ -1257,17 +1259,15 @@ mod tests {
         assert_eq!(validate()?, original);
 
         connection.batch_execute("ALTER TABLE examples_data RENAME TO examples")?;
-        let suggestions = call(runtime.block_on(server.suggest_criteria(Parameters(
-            SuggestCriteriaRequest {
+        let schema = call(
+            runtime.block_on(server.get_function(Parameters(GetFunctionRequest {
                 device: "SSH".into(),
-                function: "SENDSTR".into(),
+                name: "SENDSTR".into(),
                 device_scope: None,
-            },
-        ))))?;
+            }))),
+        )?;
         assert_eq!(
-            suggestions
-                .as_ref()
-                .map(|value| &value["examples"][0]["script"]),
+            schema.as_ref().map(|value| &value["examples"][0]["script"]),
             Some(&serde_json::json!("SSH|SENDSTR|payload|NULL|1|NEXT|FAIL"))
         );
         Ok(())

@@ -53,11 +53,11 @@ pub(super) fn list() -> Vec<Resource> {
     [
         Resource::new("catalog://devices", "devices")
             .with_title("Script Devices")
-            .with_description("Every Script device with its source, Interface, DLL modes, and Function counts; the list_devices result.")
+            .with_description("Every Script device with its source, Interface, DLL modes, and Function counts. Returns the list_devices result.")
             .with_mime_type(JSON),
         Resource::new("catalog://info", "catalog-info")
             .with_title("Catalog Info")
-            .with_description("Catalog contract, sha256 content-hash revision, server version, and row counts; the catalog_info result.")
+            .with_description("Catalog contract, sha256 content-hash revision, server version, and row counts. Returns the catalog_info result.")
             .with_mime_type(JSON),
     ]
     .into_iter()
@@ -71,37 +71,37 @@ pub(super) fn templates() -> Vec<ResourceTemplate> {
             "catalog://devices/{device}",
             "device",
             "Script Device",
-            "One Script device's summary, readiness counts, and linked fields; the get_device result. An Interface name is accepted as an alias.",
+            "One Script device's summary, readiness counts, and linked fields. Returns the get_device result. An Interface name is accepted as an alias.",
         ),
         (
             "catalog://devices/{device}/functions",
             "device-functions",
             "Script Device Functions",
-            "Every Function on a Script device with readiness; the list_functions result filtered by device.",
+            "Every Function on a Script device with readiness. Returns the list_functions result filtered by device.",
         ),
         (
             "catalog://functions/{device}/{name}",
             "function",
             "Function",
-            "One Function's parameters, criteria, and Examples; the get_function result.",
+            "One Function's parameters, criteria, and Examples. Returns the get_function result.",
         ),
         (
             "catalog://definitions/{kind}/{name}",
             "definition",
             "Field Definition",
-            "Global and scoped definitions of a parameter or criterion (kind is `parameter` or `criterion`); the get_definition result.",
+            "Global and scoped definitions of a parameter or criterion. The kind is `parameter` or `criterion`. Returns the get_definition result.",
         ),
         (
             "catalog://examples/{device}/{name}",
             "function-examples",
             "Function Examples",
-            "Stored Examples for one Function (first page); the list_examples result.",
+            "Stored Examples for one Function on the first page. Returns the list_examples result.",
         ),
         (
             "catalog://troubleshooting/guides/{id}",
             "troubleshooting-guide",
             "Troubleshooting Guide",
-            "One troubleshooting guide with its symptom, root cause, final solution, log indicators, and ordered steps with checked script snippets; the get_troubleshooting_guide result.",
+            "One troubleshooting guide with its symptom, root cause, final solution, log indicators, and ordered steps with checked script snippets. Returns the get_troubleshooting_guide result.",
         ),
     ]
     .into_iter()
