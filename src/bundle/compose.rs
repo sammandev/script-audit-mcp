@@ -496,28 +496,8 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
     let draft_identity = identity(&json!({"inputs":identities,"review":request.review,
         "template_approval":request.template_pack.as_ref().and_then(|pack| pack.approval.as_ref()),
         "procedure_approvals":request.procedure_templates,"files":files}))?;
-    let declared_secrets: Vec<_> = request
-        .station_settings
-        .iter()
-        .filter(|setting| setting.role == SettingRole::Credential)
-        .filter_map(|setting| setting_value(&original, setting).map(str::to_string))
-        .collect();
-    let (mut comparison, mut secrets) = plan::compare_checked(
-        request.comparison.into_checked(parsed),
-        engine,
-        &declared_secrets,
-    )?;
+    let comparison = plan::compare_checked(request.comparison.into_checked(parsed), engine)?;
     let sampling_policy = comparison["sampling_policy"].clone();
-    secrets.extend(super::diagnostic_secrets(&super::ValidateBundleRequest {
-        files: original.clone(),
-        selected_flow: "[TEST FLOW:Normal]".into(),
-        dialect: BundleDialect::Standard,
-        device_scope: None,
-        runtime_bindings: Vec::new(),
-        sensitive_values: Vec::new(),
-    })?);
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.dedup();
     if let Some(items) = comparison["blockers"].as_array() {
         blockers.extend(items.iter().filter_map(Value::as_str).map(str::to_string));
     }
@@ -540,13 +520,6 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
         }).map(move |(line, text)| json!({"file":before.name,"line":line+1,"text":text,
             "verification":if before.text != after.text {"unverified_for_changed_content"} else {"historical_unverified"}}))
     }).collect();
-    let validation = comparison["validation"].take();
-    let template_approval_identity = request
-        .template_pack
-        .as_ref()
-        .and_then(|pack| pack.approval.as_ref())
-        .filter(|approval| approved(approval, identities["template_pack"].as_str().unwrap_or("")))
-        .map(|approval| approval.subject_identity.clone());
     let status = if comparison["status"] == "invalid" {
         "invalid"
     } else if blockers.is_empty() && comparison["ready_for_review"] == true {
@@ -554,7 +527,7 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
     } else {
         "incomplete"
     };
-    let mut report = json!({
+    let report = json!({
         "status":status,"ready_for_review":status == "valid",
         "draft_identity":draft_identity,"input_identities":identities,
         "artifact_authority":if synthetic {"synthetic_only"} else {"caller_supplied_review_evidence_not_authenticated"},
@@ -563,38 +536,13 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
         "sampling_policy":sampling_policy,
         "diffs":diffs,"limit_links":links,"historical_footers":footers,
         "blockers":blockers,"comparison":comparison,
+        "draft_approval":draft_approval_report(request.draft_approval.as_ref(), &draft_identity, status == "valid"),
+        "draft_files":files,
         "runtime_verification":"unchecked",
         "hardware_verification":"unchecked",
         "packaging":"unchecked","checksum":"not_refreshed",
         "export":"not_performed"
     });
-    check_output_bounds(&report)?;
-    plan::redact_summary(&mut report, &secrets);
-    report["draft_approval"] = draft_approval_report(
-        request.draft_approval.as_ref(),
-        &draft_identity,
-        status == "valid",
-        &secrets,
-    );
-    report["draft_files"] =
-        serde_json::to_value(files).map_err(|_| invalid_request("draft cannot be represented"))?;
-    report["comparison"]["validation"] = validation;
-    if let Some(identity) = template_approval_identity {
-        report["template_provenance"]["approval"]["subject_identity"] = identity.into();
-    }
-    for (index, item) in request.procedure_templates.iter().enumerate() {
-        if let Some(approval) = &item.template_pack.approval
-            && approved(
-                approval,
-                identities["procedures"][&item.requirement_id]
-                    .as_str()
-                    .unwrap_or(""),
-            )
-        {
-            report["procedure_provenance"][index]["template_pack"]["approval"]["subject_identity"] =
-                approval.subject_identity.clone().into();
-        }
-    }
     check_output_bounds(&report)?;
     Ok(report)
 }
@@ -603,7 +551,6 @@ fn draft_approval_report(
     approval: Option<&Approval>,
     draft_identity: &str,
     ready_for_review: bool,
-    secrets: &[String],
 ) -> Value {
     let status = match approval {
         None => "not_supplied",
@@ -617,16 +564,7 @@ fn draft_approval_report(
     json!({
         "status":status,
         "authority":"client_verification_required",
-        "claim":approval.map(|approval| json!({
-            "subject_identity":if approval.subject_identity == draft_identity {
-                approval.subject_identity.clone()
-            } else {
-                super::redact(&approval.subject_identity, secrets)
-            },
-            "approver":super::redact(&approval.approver, secrets),
-            "evidence":super::redact(&approval.evidence, secrets),
-            "kind":approval.kind
-        }))
+        "claim":approval
     })
 }
 

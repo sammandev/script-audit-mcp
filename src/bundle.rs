@@ -51,10 +51,16 @@ pub struct ValidateBundleRequest {
     pub selected_flow: String,
     pub dialect: BundleDialect,
     pub device_scope: Option<String>,
+    /// Positive DUT slot used to resolve *V:Setting# and *V:Setting-Key#.
+    pub dut_slot: Option<u32>,
     #[serde(default)]
     pub runtime_bindings: Vec<RuntimeBinding>,
+    /// Accepted for request compatibility. Does not mask returned values.
     #[serde(default)]
     pub sensitive_values: Vec<String>,
+    /// Include verbatim, unredacted source lines in located diagnostics.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_source_excerpt: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -73,6 +79,8 @@ pub struct BundleDiagnostic {
     pub message: String,
     pub file: Option<String>,
     pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_excerpt: Option<String>,
     pub section: Option<String>,
     pub row: Option<String>,
     pub field: Option<String>,
@@ -88,6 +96,7 @@ impl BundleDiagnostic {
             message: message.into(),
             file: None,
             line: None,
+            source_excerpt: None,
             section: None,
             row: None,
             field: None,
@@ -198,6 +207,12 @@ impl ValidateBundleRequest {
             return Err(invalid_request(
                 "selected_flow must be a complete TEST FLOW header",
             ));
+        }
+        if self.dut_slot == Some(0) {
+            return Err(Error::InvalidInput {
+                field: "dut_slot".into(),
+                message: "DUT slot must be a positive integer".into(),
+            });
         }
         if self.runtime_bindings.len() > 128 || self.sensitive_values.len() > 128 {
             return Err(invalid_request(
@@ -334,15 +349,14 @@ impl CheckedBundle {
         self,
         load_engine: impl FnOnce() -> Result<E>,
     ) -> Result<BundleReport> {
-        validate_with_secrets(self, load_engine, &[]).map(|(report, _)| report)
+        validate_checked(self, load_engine)
     }
 }
 
-fn validate_with_secrets<E: Borrow<Engine>>(
+fn validate_checked<E: Borrow<Engine>>(
     checked: CheckedBundle,
     load_engine: impl FnOnce() -> Result<E>,
-    declared_secrets: &[String],
-) -> Result<(BundleReport, Vec<String>)> {
+) -> Result<BundleReport> {
     let CheckedBundle { request, parsed } = checked;
     let has_macros = parsed.macro_sections().is_some();
     let main_section_count = parsed.main_sections().sections.len();
@@ -392,6 +406,7 @@ fn validate_with_secrets<E: Borrow<Engine>>(
             .into(),
             file: Some(issue.file.clone()),
             line: (issue.line > 0).then_some(issue.line),
+            source_excerpt: None,
             section: section
                 .map(|section| section.name.clone())
                 .or(source_section),
@@ -442,15 +457,7 @@ fn validate_with_secrets<E: Borrow<Engine>>(
         request.dialect,
         &mut diagnostics,
     );
-    let mut secrets = diagnostic_secrets(&request)?;
-    secrets.extend(
-        declared_secrets
-            .iter()
-            .filter(|secret| !secret.is_empty())
-            .cloned(),
-    );
-    let (mut execution, execution_edges) =
-        semantics::analyze(&analysis, &request, &mut diagnostics, &mut secrets);
+    let (execution, execution_edges) = semantics::analyze(&analysis, &request, &mut diagnostics);
     if !execution.is_empty() {
         catalog::validate(
             load_engine()?.borrow(),
@@ -469,56 +476,21 @@ fn validate_with_secrets<E: Borrow<Engine>>(
             .unchecked(),
         );
     }
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.dedup();
-    for row in &mut execution {
-        for field in [
-            &mut row.file,
-            &mut row.section,
-            &mut row.row,
-            &mut row.device,
-            &mut row.function,
-            &mut row.parameters,
-            &mut row.criteria,
-            &mut row.timeout,
-            &mut row.pass_path,
-            &mut row.fail_path,
-        ] {
-            let redacted = redact(field, &secrets);
-            row.redacted |= redacted != *field;
-            *field = redacted;
-        }
-        if let Some(macro_name) = &mut row.macro_name {
-            let redacted = redact(macro_name, &secrets);
-            row.redacted |= redacted != *macro_name;
-            *macro_name = redacted;
-        }
-        for trace in &mut row.field_traces {
-            for field in [&mut trace.original, &mut trace.resolved] {
-                let redacted = redact(field, &secrets);
-                row.redacted |= redacted != *field;
-                *field = redacted;
-            }
-            for reference in &mut trace.references {
-                let redacted = redact(reference, &secrets);
-                row.redacted |= redacted != *reference;
-                *reference = redacted;
-            }
-        }
-    }
+    let source_lines = request.include_source_excerpt.then(|| {
+        request
+            .files
+            .iter()
+            .map(|file| (file.name.as_str(), file.text.lines().collect::<Vec<_>>()))
+            .collect::<std::collections::HashMap<_, _>>()
+    });
     for issue in &mut diagnostics {
-        issue.message = redact(&issue.message, &secrets);
-        for field in [
-            &mut issue.file,
-            &mut issue.section,
-            &mut issue.row,
-            &mut issue.field,
-            &mut issue.evidence,
-        ]
-        .into_iter()
-        .flatten()
+        if let (Some(sources), Some(file), Some(line)) =
+            (&source_lines, issue.file.as_deref(), issue.line)
         {
-            *field = redact(field, &secrets);
+            issue.source_excerpt = line
+                .checked_sub(1)
+                .and_then(|index| sources.get(file)?.get(index))
+                .map(|line| (*line).to_owned());
         }
     }
     let layer_status = |layer| {
@@ -554,7 +526,7 @@ fn validate_with_secrets<E: Borrow<Engine>>(
     };
     let report = BundleReport {
         status,
-        selected_flow: redact(&request.selected_flow, &secrets),
+        selected_flow: request.selected_flow,
         dialect: request.dialect,
         layers,
         diagnostics,
@@ -592,7 +564,7 @@ fn validate_with_secrets<E: Borrow<Engine>>(
         hardware_verification: "unchecked",
         packaging: "unchecked",
     };
-    Ok((report, secrets))
+    Ok(report)
 }
 
 fn source_context(
@@ -848,58 +820,4 @@ fn validate_rows(
             }
         }
     }
-}
-
-fn diagnostic_secrets(request: &ValidateBundleRequest) -> Result<Vec<String>> {
-    let mut secrets = request.sensitive_values.clone();
-    secrets.extend(
-        request
-            .runtime_bindings
-            .iter()
-            .filter_map(|binding| binding.value.clone()),
-    );
-    for pattern in [
-        r#"(?i)(?:password|passwd|pwd|secret|token|credential|api[_-]?key)\s*[:=]\s*["']?([^"'&;|\r\n]+)"#,
-        r#"(?i)[a-z][a-z0-9+.-]*://[^:/\s"']+:([^@/\s"']+)@"#,
-    ] {
-        let matcher = regex::Regex::new(pattern)
-            .map_err(|_| invalid_request("diagnostic redaction is unavailable"))?;
-        for file in &request.files {
-            secrets.extend(matcher.captures_iter(&file.text).filter_map(|capture| {
-                capture
-                    .get(1)
-                    .map(|value| value.as_str().trim().to_string())
-            }));
-        }
-    }
-    secrets.retain(|secret| !secret.is_empty());
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.dedup();
-    Ok(secrets)
-}
-
-fn redact(value: &str, secrets: &[String]) -> String {
-    let mut redacted = String::with_capacity(value.len());
-    let mut offset = 0;
-    while let Some(tail) = value.get(offset..).filter(|tail| !tail.is_empty()) {
-        if let Some(secret) = secrets
-            .iter()
-            .filter(|secret| {
-                !secret.is_empty()
-                    && tail.starts_with(secret.as_str())
-                    && (!tail.starts_with("[REDACTED]") || secret.starts_with("[REDACTED]"))
-            })
-            .max_by_key(|secret| secret.len())
-        {
-            redacted.push_str("[REDACTED]");
-            offset += secret.len();
-        } else if tail.starts_with("[REDACTED]") {
-            redacted.push_str("[REDACTED]");
-            offset += "[REDACTED]".len();
-        } else if let Some(character) = tail.chars().next() {
-            redacted.push(character);
-            offset += character.len_utf8();
-        }
-    }
-    redacted
 }

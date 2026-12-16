@@ -133,7 +133,6 @@ pub(super) fn analyze(
     analysis: &AnalysisOutput,
     request: &ValidateBundleRequest,
     diagnostics: &mut Vec<BundleDiagnostic>,
-    secrets: &mut Vec<String>,
 ) -> (Vec<ExecutionRow>, Vec<ExecutionEdge>) {
     let mut data = HashMap::<String, Vec<&DataSection>>::new();
     for section in &analysis.data_sections {
@@ -167,6 +166,14 @@ pub(super) fn analyze(
     let mut analyzer = Analyzer {
         analysis,
         resolver: Resolver {
+            has_slot_sections: data.keys().any(|name| {
+                name.strip_prefix("setting:").is_some_and(|slot| {
+                    !slot.starts_with('0')
+                        && slot.bytes().all(|byte| byte.is_ascii_digit())
+                        && slot.parse::<u32>().is_ok()
+                })
+            }),
+            dut_slot: request.dut_slot,
             data,
             diagnostics,
             steps: 0,
@@ -175,23 +182,6 @@ pub(super) fn analyze(
             bindings: None,
             runtime_keys,
             runtime_writes_unknown: false,
-            sensitive_tokens: secrets
-                .iter()
-                .flat_map(|secret| {
-                    let mut tokens = Vec::new();
-                    let mut rest = secret.as_str();
-                    while let Some(start) = reference_start(rest) {
-                        rest = &rest[start..];
-                        let Some(end) = reference_end(rest) else {
-                            break;
-                        };
-                        tokens.push(rest[..=end].to_string());
-                        rest = &rest[end + 1..];
-                    }
-                    tokens
-                })
-                .collect(),
-            resolved_secrets: HashSet::new(),
             trace_events: None,
             dynamic: analysis
                 .variable_references
@@ -346,13 +336,6 @@ pub(super) fn analyze(
             row.reachability = "unknown";
         }
     }
-    secrets.extend(
-        analyzer
-            .resolver
-            .resolved_secrets
-            .into_iter()
-            .filter(|value| !value.is_empty()),
-    );
     (analyzer.execution, analyzer.edges)
 }
 
@@ -873,6 +856,8 @@ struct ReferenceSite<'a> {
 
 struct Resolver<'a, 'b> {
     data: HashMap<String, Vec<&'a DataSection>>,
+    dut_slot: Option<u32>,
+    has_slot_sections: bool,
     diagnostics: &'b mut Vec<BundleDiagnostic>,
     steps: usize,
     bytes: usize,
@@ -882,8 +867,6 @@ struct Resolver<'a, 'b> {
     runtime_keys: HashMap<String, HashSet<String>>,
     runtime_writes_unknown: bool,
     bindings: Option<Bindings>,
-    sensitive_tokens: HashSet<String>,
-    resolved_secrets: HashSet<String>,
     trace_events: Option<Vec<ExecutionFieldTrace>>,
 }
 
@@ -971,7 +954,11 @@ impl Resolver<'_, '_> {
         let mut issue = BundleDiagnostic::new(
             "references",
             code,
-            "Reference could not be statically verified from supplied contents.",
+            if code == "DUT_SLOT_REQUIRED" {
+                "Supply dut_slot to resolve this Setting reference against one numbered section."
+            } else {
+                "Reference could not be statically verified from supplied contents."
+            },
         )
         .at(site.file, site.line, Some(site.section), Some(site.row))
         .field(field, None);
@@ -1127,9 +1114,6 @@ impl Resolver<'_, '_> {
                 );
             }
             if let Some(replacement) = replacement {
-                if self.sensitive_tokens.contains(token) {
-                    self.resolved_secrets.insert(replacement.clone());
-                }
                 self.bytes += replacement.len();
                 if self.bytes > MAX_TOTAL_RESOLVED_BYTES {
                     self.issue(site, field, "REFERENCE_LIMIT", true);
@@ -1237,7 +1221,20 @@ impl Resolver<'_, '_> {
             self.issue(site, field, "REFERENCE_MALFORMED", false);
             return None;
         }
-        let Some(matches) = self.data.get(&header.trim().to_ascii_lowercase()) else {
+        let mut header = header.trim().to_ascii_lowercase();
+        if header == "setting" {
+            if let Some(slot) = self.dut_slot {
+                header = format!("setting:{slot}");
+                if self.runtime_sections.contains(&header) {
+                    self.issue(site, field, "RUNTIME_VALUE_UNCHECKED", true);
+                    return None;
+                }
+            } else if self.has_slot_sections {
+                self.issue(site, field, "DUT_SLOT_REQUIRED", true);
+                return None;
+            }
+        }
+        let Some(matches) = self.data.get(&header) else {
             self.issue(site, field, "REFERENCE_SECTION_MISSING", false);
             return None;
         };

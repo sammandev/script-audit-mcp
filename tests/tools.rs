@@ -4504,8 +4504,7 @@ async fn compose_draft_approval_cannot_clear_conflicts_sampling_or_invalidity() 
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_draft_approval_redacts_claim_text_without_corrupting_identity_or_states()
--> Result<()> {
+async fn compose_draft_approval_preserves_claim_text_identity_and_states() -> Result<()> {
     use serde_json::json;
     let mut arguments = reviewed_composition_arguments().await?;
     arguments["comparison"]["bundle"]["sensitive_values"] = json!([
@@ -4529,17 +4528,15 @@ async fn compose_draft_approval_redacts_claim_text_without_corrupting_identity_o
         report["draft_approval"]["claim"]["subject_identity"],
         preview["draft_identity"]
     );
-    assert_eq!(report["draft_approval"]["claim"]["approver"], "[REDACTED]");
+    assert_eq!(
+        report["draft_approval"]["claim"]["approver"],
+        "synthetic-secret"
+    );
     assert_eq!(
         report["draft_approval"]["claim"]["evidence"],
-        "[REDACTED] [REDACTED] [REDACTED]"
+        "client_verification_required blocked synthetic-secret"
     );
-    assert!(!report["diffs"].to_string().contains("synthetic-secret"));
-    assert!(
-        !report["historical_footers"]
-            .to_string()
-            .contains("synthetic-secret")
-    );
+    assert!(report["diffs"].to_string().contains("synthetic-secret"));
     assert_eq!(report["draft_files"], preview["draft_files"]);
     assert!(
         report["draft_files"]
@@ -5417,8 +5414,7 @@ async fn compose_sampling_preserves_unresolved_source_conflicts_and_stale_except
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_sampling_preserves_base_bytes_redacted_diffs_links_and_operational_gates()
--> Result<()> {
+async fn compose_sampling_preserves_base_bytes_diffs_links_and_operational_gates() -> Result<()> {
     let arguments = sampling_matrix_arguments("sampling").await?;
     let report =
         compose_report_with_snapshot(arguments.clone(), wifi_composition_snapshot()).await?;
@@ -5450,12 +5446,7 @@ async fn compose_sampling_preserves_base_bytes_redacted_diffs_links_and_operatio
             .to_string()
             .contains("synthetic-secret")
     );
-    let mut summary = report.clone();
-    summary
-        .as_object_mut()
-        .map(|fields| fields.remove("draft_files"));
-    summary["comparison"]["validation"]["source_files"] = serde_json::Value::Null;
-    assert!(!summary.to_string().contains("synthetic-secret"));
+    assert!(report["diffs"].to_string().contains("synthetic-secret"));
     assert!(
         diffs
             .iter()
@@ -5488,8 +5479,7 @@ async fn compose_sampling_preserves_base_bytes_redacted_diffs_links_and_operatio
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_sampling_redaction_preserves_policy_states_but_redacts_supplied_policy_text()
--> Result<()> {
+async fn compose_sampling_preserves_policy_states_and_supplied_policy_text() -> Result<()> {
     use serde_json::json;
     let mut arguments = reviewed_composition_arguments().await?;
     arguments["comparison"]["flow_variant"] = json!("sampling");
@@ -5506,8 +5496,14 @@ async fn compose_sampling_redaction_preserves_policy_states_but_redacts_supplied
     ] {
         assert_eq!(policy["runtime_application"], "unchecked_not_encoded");
         assert_eq!(policy["status"], "sourced_requirements");
-        assert!(!policy["requirements"].to_string().contains("unchecked"));
-        assert!(policy["requirements"].to_string().contains("[REDACTED]"));
+        assert_eq!(
+            policy["requirements"]["schedule"],
+            "Synthetic unchecked schedule"
+        );
+        assert_eq!(
+            policy["requirements"]["provenance"][0]["excerpt"],
+            "Synthetic unchecked policy"
+        );
     }
     let mut comparison = arguments["comparison"].clone();
     comparison["bundle"]["files"] = report["draft_files"].clone();
@@ -5913,8 +5909,7 @@ async fn compose_bluetooth_direct_macro_preserves_arguments_and_failure_returns(
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_bluetooth_is_deterministic_preserves_base_and_redacts_complete_diffs() -> Result<()>
-{
+async fn compose_bluetooth_is_deterministic_and_preserves_base_and_complete_diffs() -> Result<()> {
     let arguments = bluetooth_composition_arguments().await?;
     let report =
         compose_report_with_snapshot(arguments.clone(), wifi_composition_snapshot()).await?;
@@ -5969,11 +5964,7 @@ async fn compose_bluetooth_is_deterministic_preserves_base_and_redacts_complete_
             .unwrap_or("")
             .contains("TX_MULTI_VERIFY")
     );
-    let mut review = report.clone();
-    review["draft_files"] = serde_json::Value::Null;
-    review["comparison"]["validation"]["source_files"] = serde_json::Value::Null;
-    review["comparison"]["validation"]["script_sections"] = serde_json::Value::Null;
-    assert!(!review.to_string().contains("synthetic-secret"));
+    assert!(report["diffs"].to_string().contains("synthetic-secret"));
     for key in ["runtime_verification", "hardware_verification", "packaging"] {
         assert_eq!(report[key], "unchecked");
     }
@@ -6337,11 +6328,7 @@ async fn compose_wifi_ax160_and_be320_preserve_sourced_values_and_review_identit
         compose_report_with_snapshot(metadata, wifi_composition_snapshot()).await?,
         baseline
     );
-    let mut review = baseline.clone();
-    review["draft_files"] = serde_json::Value::Null;
-    review["comparison"]["validation"]["source_files"] = serde_json::Value::Null;
-    review["comparison"]["validation"]["script_sections"] = serde_json::Value::Null;
-    assert!(!review.to_string().contains("synthetic-secret"));
+    assert!(baseline["diffs"].to_string().contains("synthetic-secret"));
     assert_eq!(baseline["diffs"].as_array().map(Vec::len), Some(2));
     assert_eq!(baseline["limit_links"].as_array().map(Vec::len), Some(6));
     Ok(())
@@ -6592,11 +6579,7 @@ async fn compose_expands_reviewed_tx_with_independent_text_and_preservation_proo
         report["historical_footers"][0]["verification"],
         "unverified_for_changed_content"
     );
-    let mut review = report.clone();
-    review["draft_files"] = serde_json::Value::Null;
-    review["comparison"]["validation"]["source_files"] = serde_json::Value::Null;
-    review["comparison"]["validation"]["script_sections"] = serde_json::Value::Null;
-    assert!(!review.to_string().contains("synthetic-secret"));
+    assert!(report["diffs"].to_string().contains("synthetic-secret"));
     assert_eq!(compose_report(arguments).await?, report);
     Ok(())
 }
@@ -6879,8 +6862,7 @@ async fn compose_reuses_scoped_catalog_without_defaults_and_hashes_knowledge_det
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_redacts_declared_credential_roles_without_password_name_heuristics() -> Result<()>
-{
+async fn compose_preserves_literal_values_in_diffs() -> Result<()> {
     for binding in [
         "AuthBlob=custom-credential-08\n",
         "AuthBlob=*V:AUTH-Value#\nValue=custom-credential-08\n",
@@ -6898,15 +6880,15 @@ async fn compose_redacts_declared_credential_roles_without_password_name_heurist
                 .as_str()
                 .is_some_and(|text| text.contains(binding))
         );
-        assert!(!report["diffs"].to_string().contains("custom-credential-08"));
-        assert!(report["diffs"].to_string().contains("[REDACTED]"));
+        assert!(report["diffs"].to_string().contains("custom-credential-08"));
+        assert!(!report["diffs"].to_string().contains("[REDACTED]"));
     }
     Ok(())
 }
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_redaction_preserves_hashes_schema_keys_and_invalid_precedence() -> Result<()> {
+async fn compose_literal_credentials_preserve_hashes_and_invalid_precedence() -> Result<()> {
     for credential in ["256", "invalid", "status"] {
         let mut arguments = reviewed_composition_arguments().await?;
         arguments["comparison"]["bundle"]["files"][2]["text"] =
@@ -6945,14 +6927,14 @@ async fn compose_redaction_preserves_hashes_schema_keys_and_invalid_precedence()
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_secret_redaction_never_rewrites_inserted_markers() -> Result<()> {
+async fn compose_sensitive_values_do_not_rewrite_template_evidence() -> Result<()> {
     let mut arguments = reviewed_composition_arguments().await?;
     arguments["comparison"]["bundle"]["sensitive_values"] = serde_json::json!(["s", "D"]);
     arguments["template_pack"]["corrections"][0]["evidence"] = "s".into();
     let report = compose_report(arguments).await?;
     assert_eq!(
         report["template_provenance"]["corrections"][0]["evidence"],
-        "[REDACTED]"
+        "s"
     );
     assert!(report.to_string().len() < 100_000);
     Ok(())
@@ -7005,7 +6987,7 @@ async fn compose_combined_plan_budget_preserves_available_partial_drafts() -> Re
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_review_redaction_preserves_typed_reports_and_marker_credentials() -> Result<()> {
+async fn compose_review_preserves_typed_reports_and_literal_marker_credentials() -> Result<()> {
     for credential in [
         "[REDACTED]suffix",
         "256",
@@ -7024,7 +7006,7 @@ async fn compose_review_redaction_preserves_typed_reports_and_marker_credentials
         arguments["comparison"]["bundle"]["files"][0]["text"] = format!("{}; Password={credential}\r\n[BROKEN]\nBAD=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|SET_IPLAS_INFO|FAIL|\"\n", arguments["comparison"]["bundle"]["files"][0]["text"].as_str().unwrap_or("")).into();
         let report = compose_report(bind_composition_review(arguments).await?).await?;
         assert!(
-            !report["diffs"]
+            report["diffs"]
                 .to_string()
                 .contains(&format!("Password={credential}")),
             "{credential}"
@@ -7084,7 +7066,7 @@ async fn compose_review_expanded_row_budget_preserves_available_base() -> Result
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_large_redaction_input_stays_bounded_without_cascading() -> Result<()> {
+async fn compose_large_review_evidence_returns_unchanged_within_bounds() -> Result<()> {
     let mut arguments = reviewed_composition_arguments().await?;
     arguments["comparison"]["bundle"]["sensitive_values"] =
         serde_json::json!(["s", "D", "E", "R", "A", "C", "T", "[", "]"]);
@@ -7093,8 +7075,7 @@ async fn compose_large_redaction_input_stays_bounded_without_cascading() -> Resu
     let evidence = report["template_provenance"]["corrections"][0]["evidence"]
         .as_str()
         .unwrap_or("");
-    assert_eq!(evidence.len(), 8_000_000);
-    assert!(evidence.starts_with("[REDACTED][REDACTED]"));
+    assert_eq!(evidence, "s".repeat(800_000));
     assert!(report.to_string().len() < 16_777_216);
     assert_eq!(report["ready_for_review"], false);
     Ok(())
@@ -8615,7 +8596,7 @@ async fn plan_never_matches_unaudited_or_invalid_execution() -> Result<()> {
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn plan_redacts_review_evidence_without_mutating_supplied_source() -> Result<()> {
+async fn plan_preserves_literal_values_in_review_evidence() -> Result<()> {
     use serde_json::json;
     let mut arguments = tx_conflict_arguments();
     arguments["bundle"]["sensitive_values"] = json!(["fixture-secret", "OFDM6"]);
@@ -8629,8 +8610,12 @@ async fn plan_redacts_review_evidence_without_mutating_supplied_source() -> Resu
     );
     report["validation"] = serde_json::Value::Null;
     let summary = report.to_string();
-    assert!(!summary.contains("fixture-secret"), "{summary}");
-    assert!(!summary.contains("OFDM6"), "{summary}");
+    assert!(
+        summary.contains("fixture-secret supplied note"),
+        "{summary}"
+    );
+    assert!(summary.contains("OFDM6"), "{summary}");
+    assert!(!summary.contains("[REDACTED]"));
     let report = plan_report(tx_plan_arguments()).await?;
     assert_eq!(
         report["coverage"][0]["status"], "matched",
@@ -8641,7 +8626,7 @@ async fn plan_redacts_review_evidence_without_mutating_supplied_source() -> Resu
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn plan_redacts_secrets_discovered_through_static_aliases() -> Result<()> {
+async fn plan_preserves_review_evidence_with_static_alias_values() -> Result<()> {
     use serde_json::json;
     let mut arguments = tx_plan_arguments();
     if let Some(files) = arguments["bundle"]["files"].as_array_mut() {
@@ -8649,18 +8634,17 @@ async fn plan_redacts_secrets_discovered_through_static_aliases() -> Result<()> 
     }
     arguments["plan"]["requirements"][0]["provenance"][0]["excerpt"] =
         json!("review note resolved-fixture-secret");
-    let mut report = plan_report(arguments).await?;
-    report["validation"] = serde_json::Value::Null;
-    assert!(
-        !report.to_string().contains("resolved-fixture-secret"),
-        "{report}"
+    let report = plan_report(arguments).await?;
+    assert_eq!(
+        report["coverage"][0]["provenance"][0]["excerpt"],
+        "review note resolved-fixture-secret"
     );
     Ok(())
 }
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn plan_redacts_secrets_resolved_through_nested_references() -> Result<()> {
+async fn plan_preserves_values_resolved_through_nested_references() -> Result<()> {
     use serde_json::json;
     let mut arguments = tx_plan_arguments();
     if let Some(files) = arguments["bundle"]["files"].as_array_mut() {
@@ -8673,11 +8657,10 @@ async fn plan_redacts_secrets_resolved_through_nested_references() -> Result<()>
     );
     arguments["plan"]["requirements"][0]["provenance"][0]["excerpt"] =
         json!("review note resolved-fixture-secret");
-    let mut report = plan_report(arguments).await?;
-    report["validation"] = serde_json::Value::Null;
-    assert!(
-        !report.to_string().contains("resolved-fixture-secret"),
-        "{report}"
+    let report = plan_report(arguments).await?;
+    assert_eq!(
+        report["validation"]["execution"][0]["parameters"],
+        "PASSWORD=resolved-fixture-secret"
     );
     Ok(())
 }
@@ -9193,23 +9176,23 @@ async fn plan_review_unresolved_row_can_complete_split_chain_coverage() -> Resul
     );
     assert_eq!(report["coverage"][0]["status"], "conflicting");
     assert_eq!(report["status"], "invalid");
-    let mut redacted_rate = args.clone();
-    redacted_rate["bundle"]["sensitive_values"] = json!(["MCS7"]);
+    let mut literal_rate = args.clone();
+    literal_rate["bundle"]["sensitive_values"] = json!(["MCS7"]);
     replace_plan_script(
-        &mut redacted_rate,
+        &mut literal_rate,
         maybe,
         &maybe.replace("DATA_RATE=OFDM6", "DATA_RATE=MCS7"),
     );
-    let report = plan_report(redacted_rate).await?;
+    let report = plan_report(literal_rate).await?;
     assert_eq!(report["validation"]["status"], "valid", "{report}");
     assert!(
         report["validation"]["execution"][3]["parameters"]
             .as_str()
-            .is_some_and(|parameters| parameters.contains("DATA_RATE=[REDACTED]"))
+            .is_some_and(|parameters| parameters.contains("DATA_RATE=MCS7"))
     );
-    assert_eq!(report["coverage"][0]["status"], "unknown");
-    assert_eq!(report["status"], "incomplete");
-    for (frequency, redact_rate, expected) in [
+    assert_eq!(report["coverage"][0]["status"], "conflicting");
+    assert_eq!(report["status"], "invalid");
+    for (frequency, different_rate, expected) in [
         ("6.115GHz", false, "unknown"),
         ("6175", true, "conflicting"),
     ] {
@@ -9217,7 +9200,7 @@ async fn plan_review_unresolved_row_can_complete_split_chain_coverage() -> Resul
         let mut alternate_row = maybe
             .replace("FREQ=6115", &format!("FREQ={frequency}"))
             .replace("EVM=-35dB", "EVM=<-35dB");
-        if redact_rate {
+        if different_rate {
             alternate["bundle"]["sensitive_values"] = json!(["MCS7"]);
             alternate_row = alternate_row.replace("DATA_RATE=OFDM6", "DATA_RATE=MCS7");
         }
@@ -9564,6 +9547,85 @@ async fn bundle_report(arguments: serde_json::Value) -> Result<serde_json::Value
     result
         .structured_content
         .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing bundle result".into()))
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn bundle_diagnostics_include_exact_unredacted_source_lines_on_request() -> Result<()> {
+    let flow_row = "CALL = \"MACRO|CHECK|NULL|NULL|100|QUIT|FAIL\"";
+    let macro_row =
+        "  OPEN = \"SSH|OPEN|password=fixture-value|NULL|100|ABSENT|FAIL|ERRCODE:EXAMPLE\"  ";
+    let malformed_row = "  BROKEN = \"SSH|OPEN|host|NULL|100|QUIT|FAIL";
+    let text =
+        format!("[TEST FLOW:Normal]\r\nRUN=\"RUN\"\r\n[RUN]\r\n{flow_row}\r\n{malformed_row}\r\n");
+    let macro_text = format!("[CHECK]\r\n{macro_row}\r\n");
+    let mut arguments = bundle_arguments(&text);
+    arguments["files"]
+        .as_array_mut()
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("fixture files missing".into()))?
+        .push(serde_json::json!({"name": "MACRO_LIST.ini", "text": macro_text}));
+    arguments["sensitive_values"] = serde_json::json!(["fixture-value"]);
+    arguments["runtime_bindings"] = serde_json::json!([
+        {"reference": "*E:Label-ISN#", "value": "fixture-value"}
+    ]);
+
+    let default_report = bundle_report(arguments.clone()).await?;
+    assert!(
+        default_report["diagnostics"]
+            .as_array()
+            .is_some_and(|issues| {
+                !issues.is_empty()
+                    && issues
+                        .iter()
+                        .all(|issue| issue.get("source_excerpt").is_none())
+            })
+    );
+
+    arguments["include_source_excerpt"] = true.into();
+    let report = bundle_report(arguments).await?;
+    let issues = report["diagnostics"]
+        .as_array()
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("diagnostics missing".into()))?;
+    for (code, severity, file, line, excerpt) in [
+        (
+            "BRANCH_TARGET_MISSING",
+            "error",
+            "MACRO_LIST.ini",
+            2,
+            macro_row,
+        ),
+        (
+            "ERROR_CODE_OPAQUE",
+            "warning",
+            "MACRO_LIST.ini",
+            2,
+            macro_row,
+        ),
+        (
+            "UNTERMINATED_QUOTE",
+            "error",
+            "MAIN_FLOW.ini",
+            5,
+            malformed_row,
+        ),
+    ] {
+        let issue = issues
+            .iter()
+            .find(|issue| issue["code"] == code)
+            .unwrap_or_else(|| panic!("missing diagnostic {code}"));
+        assert_eq!(issue["severity"], severity);
+        assert_eq!(issue["file"], file);
+        assert_eq!(issue["line"], line);
+        assert_eq!(issue["source_excerpt"], excerpt);
+    }
+    let unlocated = issues
+        .iter()
+        .find(|issue| issue["code"] == "RUNTIME_BINDINGS_UNCHECKED")
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing runtime diagnostic".into()))?;
+    assert!(unlocated["file"].is_null() && unlocated["line"].is_null());
+    assert!(unlocated.get("source_excerpt").is_none());
+    assert_eq!(report["source_files"][0]["text"], text);
+    Ok(())
 }
 
 #[cfg(feature = "mcp")]
@@ -10031,26 +10093,22 @@ async fn bundle_provenance_tracks_incomplete_reference() -> Result<()> {
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn bundle_provenance_respects_redaction() -> Result<()> {
+async fn bundle_provenance_preserves_supplied_and_resolved_values() -> Result<()> {
     let mut arguments = context_macro_arguments()?;
     arguments["sensitive_values"] = serde_json::json!(["18dBm", "TX_MULTI_VERIFICATION"]);
     let report = bundle_report_with_snapshot(arguments, fixture_snapshot()).await?;
     let execution = serde_json::to_string(&report["execution"])
         .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
-    assert!(!execution.contains("18dBm"), "{execution}");
-    assert!(!execution.contains("TX_MULTI_VERIFICATION"), "{execution}");
+    assert!(!execution.contains("[REDACTED]"), "{execution}");
     assert!(
         report["execution"]
             .as_array()
             .is_some_and(|rows| rows.iter().any(|row| {
                 row["call_kind"] == "macro"
-                    && row["redacted"] == true
+                    && row["function"] == "TX_MULTI_VERIFICATION"
+                    && row["redacted"] == false
                     && row["field_traces"].as_array().is_some_and(|traces| {
-                        traces.iter().any(|trace| {
-                            trace["resolved"]
-                                .as_str()
-                                .is_some_and(|value| value.contains("[REDACTED]"))
-                        })
+                        traces.iter().any(|trace| trace["resolved"] == "18dBm")
                     })
             })),
         "{}",
@@ -10956,6 +11014,75 @@ async fn bundle_resolves_supplied_static_references_and_locates_missing_keys() -
                 && issue["row"] == "A"
                 && issue["field"] == "parameters"))
     );
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn bundle_dut_slot_resolves_only_the_selected_settings() -> Result<()> {
+    let text = concat!(
+        "[TEST FLOW:Normal]\nRUN = \"RUN\"\n[RUN]\n",
+        "A = \"DLL|F|*V:Setting-Channel#|*V:Setting#|1|QUIT|FAIL\"\n",
+    );
+    let mut arguments = bundle_arguments(text);
+    arguments["files"]
+        .as_array_mut()
+        .ok_or_else(|| script_audit_mcp::Error::Knowledge("fixture files missing".into()))?
+        .push(serde_json::json!({"name":"FACTORY_SETTING.ini","text":
+            "[Setting:1]\nChannel=6115\n[Setting:2]\nChannel=6275\n[Setting:3]\nOther=0\n"
+        }));
+
+    let report = bundle_report(arguments.clone()).await?;
+    assert_eq!(report["layers"]["references"], "incomplete", "{report}");
+    assert_eq!(report["execution"][0]["parameters"], "*V:Setting-Channel#");
+    assert_eq!(report["execution"][0]["criteria"], "*V:Setting#");
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .is_some_and(|issues| issues
+                .iter()
+                .any(|issue| issue["code"] == "DUT_SLOT_REQUIRED"
+                    && issue["severity"] == "unsupported"
+                    && issue["line"] == 4
+                    && issue["field"] == "parameters"))
+    );
+
+    for (slot, channel, criteria) in [(1, "6115", "Channel=6115"), (2, "6275", "Channel=6275")] {
+        arguments["dut_slot"] = slot.into();
+        let report = bundle_report(arguments.clone()).await?;
+        assert_eq!(report["layers"]["references"], "valid", "{report}");
+        assert_eq!(report["execution"][0]["parameters"], channel);
+        assert_eq!(report["execution"][0]["criteria"], criteria);
+        assert_eq!(report["source_files"][0]["text"], text);
+    }
+
+    for (slot, code) in [
+        (3, "REFERENCE_KEY_MISSING"),
+        (4, "REFERENCE_SECTION_MISSING"),
+    ] {
+        arguments["dut_slot"] = slot.into();
+        let report = bundle_report(arguments.clone()).await?;
+        assert_eq!(report["layers"]["references"], "invalid", "{report}");
+        assert!(report["diagnostics"].as_array().is_some_and(|issues| {
+            issues
+                .iter()
+                .any(|issue| issue["code"] == code && issue["field"] == "parameters")
+        }));
+    }
+
+    arguments["files"][1]["text"] = "[Setting]\nChannel=2412\n".into();
+    arguments["dut_slot"] = serde_json::Value::Null;
+    let report = bundle_report(arguments.clone()).await?;
+    assert_eq!(report["layers"]["references"], "valid", "{report}");
+    assert_eq!(report["execution"][0]["parameters"], "2412");
+
+    arguments["dut_slot"] = 0.into();
+    let request: script_audit_mcp::bundle::ValidateBundleRequest =
+        serde_json::from_value(arguments)
+            .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    assert!(matches!(request.check_bounds(),
+        Err(script_audit_mcp::Error::InvalidInput { field, .. }) if field == "dut_slot"
+    ));
     Ok(())
 }
 
@@ -12031,7 +12158,7 @@ async fn bundle_detects_ambiguous_sections_and_missing_macros() -> Result<()> {
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn bundle_redacts_diagnostics_and_never_resolves_ambient_inputs() -> Result<()> {
+async fn bundle_preserves_diagnostics_and_never_resolves_ambient_inputs() -> Result<()> {
     let text = concat!(
         "[TEST FLOW:Normal]\nRUN = \"RUN\"\n[RUN]\n",
         "A = \"DLL|F|*V:/not/supplied.ini-Key#|NULL|1|station-secret|FAIL\"\n",
@@ -12045,14 +12172,16 @@ async fn bundle_redacts_diagnostics_and_never_resolves_ambient_inputs() -> Resul
     ]);
     let report = bundle_report(arguments).await?;
     let diagnostics = report["diagnostics"].to_string();
-    for secret in ["station-secret", "url-secret", "binding-secret"] {
-        assert!(!diagnostics.contains(secret), "{diagnostics}");
-        assert!(!report["execution"].to_string().contains(secret));
+    let execution = report["execution"].to_string();
+    for value in ["station-secret", "url-secret", "binding-secret"] {
+        assert!(diagnostics.contains(value), "{diagnostics}");
+        assert!(execution.contains(value), "{execution}");
     }
     assert_eq!(report["source_files"][0]["text"], text);
     assert_eq!(report["layers"]["references"], "invalid");
     assert_eq!(report["runtime_verification"], "unchecked");
-    assert!(diagnostics.contains("[REDACTED]"));
+    assert!(!diagnostics.contains("[REDACTED]"));
+    assert!(!execution.contains("[REDACTED]"));
     for payload in [
         "PASSWORD=*V:Settings-Key#",
         "*V:Settings-Key#",
@@ -12064,13 +12193,13 @@ async fn bundle_redacts_diagnostics_and_never_resolves_ambient_inputs() -> Resul
         let report = bundle_report(bundle_arguments(&text)).await?;
         for field in ["diagnostics", "execution"] {
             assert!(
-                !report[field].to_string().contains("resolved-secret"),
+                report[field].to_string().contains("resolved-secret"),
                 "{field}: {}",
                 report[field]
             );
         }
         assert_eq!(report["source_files"][0]["text"], text);
-        assert_eq!(report["execution"][0]["redacted"], true);
+        assert_eq!(report["execution"][0]["redacted"], false);
     }
     let clean = "[TEST FLOW:Normal]\nRUN = \"RUN\"\n[RUN]\nA = \"DLL|F|NULL|NULL|1|QUIT|FAIL\"\n";
     assert_eq!(

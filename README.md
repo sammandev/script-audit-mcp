@@ -524,7 +524,7 @@ and unreachable rows do not count. Additional reachable supported Wi-Fi rows are
 separately. When both literal frequency and rate differ, an executable row is
 an unrelated operating point rather than requirement evidence. A deviation in
 only one of those dimensions remains a potential conflict; labels never prove
-identity. Unresolved, redacted, or unaudited values cannot exclude a candidate.
+identity. Unresolved or unaudited values cannot exclude a candidate.
 The normal variant's denominator includes mandatory requirements;
 the sampling variant includes mandatory and sampling requirements in separate
 totals. The client explicitly supplies both the selected header and variant;
@@ -555,10 +555,9 @@ Reported exceptions retain their rationale and approval evidence.
 `ready_for_review` requires valid bundle checks, matched applicable requirements,
 and no blockers. Known conflicts outrank incomplete checks. This flag does not
 approve export, certify document interpretation, or verify runtime execution.
-Runtime, hardware, and packaging remain unchecked. Plan summaries and conflicts
-redact supplied sensitive values, including values discovered through supplied
-static aliases; `validation.source_files` and parsed source
-rows retain the existing non-mutating source-echo contract.
+Runtime, hardware, and packaging remain unchecked. Plan summaries, conflicts,
+and the nested validation report return supplied and resolved values without
+redaction. Treat these reports as potentially containing credentials.
 
 Bounds include the shared 1 MiB text budget, 32 sources, 256 requirements,
 128 conflicts/exceptions, 32 provenance entries or conflict statements,
@@ -611,7 +610,7 @@ report incomplete affected paths.
 `call_kind`, resolved source location and fields, `references` (`resolved` or
 `unknown`), `field_traces`, and `reachability` (`reachable`, `unreachable`, or
 `unknown`). Trace entries show literal, bundle, indirect, macro-argument,
-macro-criterion, and runtime origins, with the same redaction as the row.
+macro-criterion, and runtime origins without redacting values.
 `execution_edges` link these IDs or `terminal:<token>`
 and retain edge kind and certainty. Reachable means a possible path under the
 supported static graph, never a guaranteed measurement or successful execution.
@@ -634,14 +633,13 @@ timing, loop state, macro contracts, and equipment behavior need operator eviden
 
 Runtime bindings have the form `{"reference":"*E:Label-ISN#","value":null}`.
 Complete `*E:`, `*I:`, and `*T:` tokens ending in `#` are accepted as declarations,
-not proof of runtime availability. Their supplied values are treated as sensitive.
-Diagnostics and execution evidence redact those values, explicit `sensitive_values`, recognized password/
-secret/token assignments, and URL passwords. Use `sensitive_values` for credentials
-under other names. Recognized credential references carry their sensitivity into
-resolved values before diagnostics and execution evidence are redacted.
-Execution rows flag changed values with `redacted: true`.
-`source_files` and the recovered `script_sections` are authorized
-source echoes and can contain supplied secrets; keep them out of diagnostic logs.
+not proof of runtime availability. INI tool responses do not mask supplied or
+resolved values, including in diagnostics, execution, and field traces. The old
+`sensitive_values` field is accepted for compatibility but does not mask output.
+The legacy execution `redacted` flag is always `false`. Set
+`"include_source_excerpt": true` to include the original source line in each
+located diagnostic, without its line ending. Keep credential-bearing results,
+including `source_files` and recovered `script_sections`, out of shared logs.
 Raw source is authoritative where recovery or duplicate sections affect the view.
 
 Finite request limits:
@@ -859,14 +857,8 @@ New acceptance definitions go in `TEST_SPEC.ini`;
 Original bytes, repeated labels, inactive alternatives and unrelated sections are
 retained. Appended text follows each changed file's newline convention. Unchanged
 files are byte-identical. Every changed file has a complete whole-file unified
-diff; review diffs redact credentials and may therefore be unsuitable as patches.
-Explicitly supplied values remain in authorized `draft_files` and the validator's
-existing source echoes.
-
-Credential-role values and their supported static aliases participate in secret
-discovery even when their keys lack password-like names. Redaction preserves
-schema keys, typed status values and computed identities. Replacement never
-reprocesses inserted redaction markers.
+diff. Diffs, `draft_files`, and validation source echoes are not redacted and
+can contain caller-supplied credentials.
 
 Results bind SHA-256 identities to the plan, base/settings, selected flow, corrected
 template evidence, catalog snapshot and draft files. Reordering catalog rows does
@@ -912,9 +904,8 @@ The independent `draft_approval.status` is:
 
 Every result retains `draft_approval.authority: client_verification_required` and
 `export: not_performed`, including `recorded_claim`. Claim failures never clear
-existing blockers, alter draft files, or change static readiness. Approval strings
-in `draft_approval.claim` are secret-redacted; matching computed identities and
-typed states remain intact. No output-path or write option exists. An `approved`
+existing blockers, alter draft files, or change static readiness. Approval claims
+are returned as supplied. No output-path or write option exists. An `approved`
 boolean cannot substitute for evidence.
 
 Use the client's existing approved file-save capabilities for this workflow:
@@ -924,9 +915,8 @@ Use the client's existing approved file-save capabilities for this workflow:
   settings, and source conflicts before requesting export approval. Sourced
   sampling policy still has its application blocker; approval cannot remove it.
 2. Show the exact identity, selected flow, all changed-file diffs, available files,
-  validation layers, coverage, blockers, and historical footer context. Use
-  redacted summaries for review. Authorized draft contents and validation source
-  echoes retain supplied credentials and must remain in the approved client.
+  validation layers, coverage, blockers, and historical footer context. Keep
+  credential-bearing reports and drafts in the approved client.
 3. Ask the human to approve that exact identity and the named plain-text files and
   reports. Name the destination and whether any existing file would be replaced.
   Record approver and approval evidence in the client's trusted approval record.
@@ -942,10 +932,9 @@ Use the client's existing approved file-save capabilities for this workflow:
   the change through composition, review its new identity and diff, and obtain
   new explicit human approval. Do not attach the old claim to edited local files.
 6. Save only approved plain-text INI drafts and the reviewed reports through the
-  approved client action. Preserve exact text and newline bytes; redacted diffs
-  are review material, not executable patches. Never run or package the drafts
-  as part of saving. Keep supplied credentials out of shared reports; raw source
-  echoes need protected handling or omission from a shared report.
+  approved client action. Preserve exact text and newline bytes. Never run or
+  package the drafts as part of saving. Omit credential-bearing contents from
+  shared reports or sanitize copies within the approved client before sharing.
 
 Runtime references and support-file availability remain unchecked. Hardware
 verification, binary packaging, and runtime checksum generation remain separate
@@ -1068,7 +1057,7 @@ approval record. Never use synthetic approvals for a real station artifact.
   revisions, corrections to extracted requirements, and remaining questions.
 2. Demonstrate an unresolved conflict, a scoped approved resolution, and an
   incomplete draft. Confirm none permits saving as an approved release. Retain
-  the identities, redacted reports, and observed client behavior.
+  the identities, protected reports, and observed client behavior.
 3. When a separately approved artifact is statically ready with no blockers,
   review its exact identity and file contents. Confirm preview and declined
   approval leave the destination unchanged. Synthetic drafts and currently
@@ -1079,8 +1068,7 @@ approval record. Never use synthetic approvals for a real station artifact.
   Independently verify the trusted client approval record. Stop concurrent edits.
 5. Use the client's existing approved text-save action. Verify only authorized
   files/reports were saved, with exact newline bytes. Refuse an unapproved
-  replacement destination. Protect credential-bearing drafts and source echoes;
-  redacted diffs are unsuitable as executable patches.
+  replacement destination. Protect credential-bearing drafts, diffs, and reports.
 6. Change a bound input or catalog snapshot and confirm the old approval stops
   export/replacement. Review the changed identity and obtain fresh consent.
   Hand approved text to existing approved checksum/binary-packaging tooling only
@@ -1094,7 +1082,7 @@ incomplete previews, and stale approval. Supporting-source guard cases reject
 missing controlling evidence and stale, unapproved, example, blank, or unknown
 support. Fixture approvals say `SYNTHETIC ONLY`; results remain `synthetic_only`,
 not ready, and `export: not_performed`. Existing public-tool and duplex tests
-retain legacy contracts, resource isolation, and credential-redaction coverage.
+retain legacy contracts, resource isolation, and literal INI output coverage.
 
 The following operational gates remain separately pending:
 

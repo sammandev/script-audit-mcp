@@ -420,7 +420,7 @@ pub(crate) struct CheckedComparison {
 
 impl CheckedComparison {
     pub(crate) fn compare(self, engine: &Engine) -> Result<serde_json::Value> {
-        compare_checked(self, engine, &[]).map(|(report, _)| report)
+        compare_checked(self, engine)
     }
 }
 
@@ -431,10 +431,8 @@ pub fn compare(request: ComparePlanRequest, engine: &Engine) -> Result<serde_jso
 pub(super) fn compare_checked(
     request: CheckedComparison,
     engine: &Engine,
-    declared_secrets: &[String],
-) -> Result<(serde_json::Value, Vec<String>)> {
-    let (validation, secrets) =
-        super::validate_with_secrets(request.bundle, || Ok(engine), declared_secrets)?;
+) -> Result<serde_json::Value> {
+    let validation = request.bundle.validate(|| Ok(engine))?;
     let mut blockers = request.plan.unresolved_questions.clone();
     let sampling_policy =
         assess_sampling_policy(&request.plan, request.flow_variant, &mut blockers);
@@ -536,8 +534,6 @@ pub(super) fn compare_checked(
                     if matches!(test.chains, Some(Chains::PerChain(_)))
                         && !known_mismatch
                         && measurement.matches_radio_identity(test)
-                        && (!measurement.row.redacted
-                            || measurement.compare_radio_fields(test).0 != "conflicting")
                     {
                         possible_chains.push(measurement.row);
                     }
@@ -729,12 +725,8 @@ pub(super) fn compare_checked(
         blockers,
         validation,
     };
-    let mut report = serde_json::to_value(report)
-        .map_err(|_| invalid_request("comparison report cannot be represented"))?;
-    let validation = report["validation"].take();
-    redact_summary(&mut report, &secrets);
-    report["validation"] = validation;
-    Ok((report, secrets))
+    serde_json::to_value(report)
+        .map_err(|_| invalid_request("comparison report cannot be represented"))
 }
 
 fn assess_sampling_policy(
@@ -1007,7 +999,6 @@ fn wifi_band_context(validation: &BundleReport) -> HashMap<&str, &str> {
             budget -= 1;
             if row.function.eq_ignore_ascii_case("DUT_INITIALIZE")
                 && row.reachability == "reachable"
-                && !row.redacted
                 && row.references == "resolved"
                 && matches!(row.criteria.as_str(), "NULL" | "DYNAMIC_SHELL_SCRIPT=NULL")
                 && row
@@ -1028,7 +1019,6 @@ fn wifi_band_context(validation: &BundleReport) -> HashMap<&str, &str> {
             }
             budget -= 1;
             if row.reachability != "reachable"
-                || row.redacted
                 || row.references != "resolved"
                 || !row
                     .device
@@ -1211,55 +1201,6 @@ fn success_order(
     }
 }
 
-pub(super) fn redact_summary(value: &mut serde_json::Value, secrets: &[String]) {
-    match value {
-        serde_json::Value::String(text) => *text = super::redact(text, secrets),
-        serde_json::Value::Array(items) => {
-            for item in items {
-                redact_summary(item, secrets);
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for (key, mut value) in std::mem::take(fields) {
-                if key == "source_revisions" {
-                    if let serde_json::Value::Object(revisions) = &mut value {
-                        for (source, mut revision) in std::mem::take(revisions) {
-                            redact_summary(&mut revision, secrets);
-                            revisions.insert(super::redact(&source, secrets), revision);
-                        }
-                    }
-                } else if !matches!(
-                    key.as_str(),
-                    "status"
-                        | "kind"
-                        | "operator"
-                        | "applicability"
-                        | "flow_variant"
-                        | "severity"
-                        | "layer"
-                        | "dialect"
-                        | "runtime_verification"
-                        | "runtime_application"
-                        | "hardware_verification"
-                        | "packaging"
-                        | "interpretation_verification"
-                        | "verification"
-                        | "artifact_authority"
-                        | "format"
-                        | "export"
-                        | "checksum"
-                        | "input_identities"
-                        | "draft_identity"
-                ) {
-                    redact_summary(&mut value, secrets);
-                }
-                fields.insert(key, value);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn evidence(row: &ExecutionRow) -> ScriptEvidence {
     ScriptEvidence {
         execution_id: row.id.clone(),
@@ -1361,8 +1302,7 @@ impl<'a> Measurement<'a> {
     }
 
     fn unrelated_to(&self, test: &TxTest) -> bool {
-        if self.row.redacted
-            || self.row.reachability != "reachable"
+        if self.row.reachability != "reachable"
             || self.row.device.split('#').next() != Some("DLLWIFI_TEST")
             || self.purpose() != test.purpose.as_deref()
             || test.technology.as_deref() != Some("wifi")
@@ -1400,7 +1340,6 @@ impl<'a> Measurement<'a> {
             if !matches!(test.purpose.as_deref(), Some("setup" | "save" | "cleanup"))
                 || remaining != TxTest::default()
                 || self.row.reachability != "reachable"
-                || self.row.redacted
                 || super::semantics::has_reference(&self.row.parameters)
                 || super::semantics::has_reference(&self.row.criteria)
                 || super::semantics::has_reference(&procedure.parameters)
@@ -1452,12 +1391,6 @@ impl<'a> Measurement<'a> {
                 vec!["Measurement dimensions do not belong to the audited purpose.".into()],
             );
         }
-        if self.row.redacted {
-            return (
-                "unknown",
-                vec!["Redacted execution values cannot establish coverage.".into()],
-            );
-        }
         self.compare_radio_fields(test)
     }
 
@@ -1479,12 +1412,8 @@ impl<'a> Measurement<'a> {
                 "Specified dimensions are outside the audited Bluetooth/Wi-Fi profile.".into(),
             );
         }
-        if !self.matches_radio_identity(test)
-            || self.row.redacted
-            || self.row.reachability != "reachable"
-        {
-            unknown
-                .push("Function identity, redacted values, or reachability is unaudited.".into());
+        if !self.matches_radio_identity(test) || self.row.reachability != "reachable" {
+            unknown.push("Function identity or reachability is unaudited.".into());
         }
         for (name, expected, actual) in [
             (
@@ -1515,10 +1444,7 @@ impl<'a> Measurement<'a> {
                 continue;
             }
             match (expected, actual) {
-                (Some(expected), Some(actual))
-                    if !super::semantics::has_reference(actual)
-                        && !(self.row.redacted && actual.contains("[REDACTED]")) =>
-                {
+                (Some(expected), Some(actual)) if !super::semantics::has_reference(actual) => {
                     if expected != actual {
                         mismatches.push(format!(
                             "{name}: literal dimension differs from the requirement."

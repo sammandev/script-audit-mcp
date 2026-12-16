@@ -512,8 +512,10 @@ mod tests {
             selected_flow: "[TEST FLOW:Normal]".into(),
             dialect: BundleDialect::Standard,
             device_scope: None,
+            dut_slot: None,
             runtime_bindings: Vec::new(),
             sensitive_values: Vec::new(),
+            include_source_excerpt: false,
         }
     }
 

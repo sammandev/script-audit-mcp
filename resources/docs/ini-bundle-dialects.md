@@ -36,9 +36,12 @@ Matches the older script checker for historical bundles.
 Findings are grouped into `structure`, `control_flow`, `references`, and `catalog` layers, each `valid`, `invalid`, or `incomplete`.
 
 - `*V:` references resolve against the supplied files, including indirect references, up to a depth of 16. Deeper chains and cycles report `REFERENCE_LIMIT`.
+- Optional `dut_slot` is a positive integer. For example, `dut_slot: 2` resolves `*V:Setting#` and `*V:Setting-Key#` against `[Setting:2]` only. A missing selected section or key is an error. No other slot is used as a fallback.
+- If the bundle supplies numbered `[Setting:n]` sections but omits `dut_slot`, the alias stays unresolved and reports `DUT_SLOT_REQUIRED` (`incomplete`). Without numbered sections or an explicit slot, a literal `[Setting]` section is looked up as before. An explicit reference such as `*V:Setting:2-Key#` names its section directly.
 - Values written at runtime report `RUNTIME_VALUE_UNCHECKED`. Supply `runtime_bindings` for known values.
-- `sensitive_values` are redacted from the report.
-- Resolved execution rows carry `parent_execution_id`, `call_kind`, `macro_name`, and `field_traces`. A trace names the field, original and resolved text, reference tokens, source (`literal`, `bundle_reference`, `indirect_reference`, `macro_parameter`, `macro_criterion`, or `runtime`), and whether resolution completed. Trace values use the same redaction as the execution row.
+- INI tool results do not mask supplied or resolved values. `sensitive_values` is accepted for compatibility but does not mask output. Treat the results as potentially containing credentials.
+- Set `include_source_excerpt: true` on the bundle input to include `source_excerpt` in located validation diagnostics. The excerpt is the original line from the text being validated, without its line ending. Whitespace and sensitive values are preserved. Diagnostics without a source line omit this field.
+- Resolved execution rows carry `parent_execution_id`, `call_kind`, `macro_name`, and `field_traces`. A trace names the field, original and resolved text, reference tokens, source (`literal`, `bundle_reference`, `indirect_reference`, `macro_parameter`, `macro_criterion`, or `runtime`), and whether resolution completed.
 - `call_kind` is `root`, `macro`, or `deferred`. A MACRO child row points back to the parent's execution ID. This provenance does not assert that the external engine ran it.
 
 ## Plans and drafts
