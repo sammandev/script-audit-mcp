@@ -510,7 +510,7 @@ mod tests {
                 })
                 .collect(),
             selected_flow: "[TEST FLOW:Normal]".into(),
-            dialect: BundleDialect::Hh5k,
+            dialect: BundleDialect::Standard,
             device_scope: None,
             runtime_bindings: Vec::new(),
             sensitive_values: Vec::new(),

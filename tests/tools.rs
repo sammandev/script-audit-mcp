@@ -3209,7 +3209,7 @@ async fn mcp_autofix_bundle_previews_only_script_rows() -> Result<()> {
             "autofix_ini_bundle",
             json!({
                 "files": [{"name": "MAIN_FLOW.ini", "text": source}],
-                "selected_flow": "[TEST FLOW:Normal]", "dialect": "hh5k"
+                "selected_flow": "[TEST FLOW:Normal]", "dialect": "standard"
             }),
         )
         .await?;
@@ -3233,7 +3233,7 @@ async fn mcp_autofix_bundle_previews_only_script_rows() -> Result<()> {
                     {"name": "MACRO_LIST.ini", "text": macros},
                     {"name": "PARAMETER_LIST.ini", "text": "PASSWORD=WIFI_TEST|unchanged\n"}
                 ],
-                "selected_flow": "[TEST FLOW:Normal]", "dialect": "hh5k"
+                "selected_flow": "[TEST FLOW:Normal]", "dialect": "standard"
             }),
         )
         .await?;
@@ -3272,7 +3272,7 @@ async fn mcp_autofix_bundle_repairs_quotes_fields_and_paths() -> Result<()> {
             "autofix_ini_bundle",
             json!({
                 "files": [{"name": "MAIN_FLOW.ini", "text": main}],
-                "selected_flow": "[TEST FLOW:Normal]", "dialect": "hh5k"
+                "selected_flow": "[TEST FLOW:Normal]", "dialect": "standard"
             }),
         )
         .await?;
@@ -3588,7 +3588,7 @@ async fn mcp_documentation_resources_serve_versioned_markdown() -> Result<()> {
         ),
         (
             "docs://ini-bundle-dialects",
-            &["hh5k", "checker_legacy", "MAIN_FLOW.ini", "ERRCODE:"][..],
+            &["standard", "checker_legacy", "MAIN_FLOW.ini", "ERRCODE:"][..],
         ),
     ] {
         assert!(
@@ -3685,7 +3685,7 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
         for argument in &arguments {
             assert!(argument["description"].is_string(), "{name}: {argument}");
             let value = match argument["name"].as_str().unwrap_or_default() {
-                "dialect" => "hh5k",
+                "dialect" => "standard",
                 "flow_variant" => "sampling",
                 "line" => "SSH|OPEN|ls|OK|1000|NEXT|FAIL",
                 "device" => "SSH",
@@ -3946,7 +3946,7 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         send(&mut output, json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{
             "name":"validate_ini_bundle","arguments":{
                 "files":[{"name":"MAIN_FLOW.ini","text":source}],
-                "selected_flow":"[TEST FLOW:Normal]","dialect":"hh5k",
+                "selected_flow":"[TEST FLOW:Normal]","dialect":"standard",
                 "device_scope":"QSPR","runtime_bindings":[]
             }
         }})).await?;
@@ -3977,7 +3977,7 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
                 "files":[
                     {"name":"MAIN_FLOW.ini","text":"[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"MACRO|READ|CHANNEL=6115|NULL|1|NEXT|FAIL\"\n"},
                     {"name":"MACRO_LIST.ini","text":"[READ]\nSTEP=\"DLL|F|*V:Macro-Param_CHANNEL#|NULL|1|QUIT|FAIL\"\n"}
-                ],"selected_flow":"[TEST FLOW:Normal]","dialect":"hh5k"
+                ],"selected_flow":"[TEST FLOW:Normal]","dialect":"standard"
             }
         }})).await?;
         let response = receive(&mut input).await?;
@@ -3990,7 +3990,7 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         send(&mut output, json!({"jsonrpc":"2.0","id":25,"method":"tools/call","params":{
             "name":"validate_ini_bundle","arguments":{
                 "files":[{"name":"MAIN_FLOW.ini","text":"[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"DLLWIFI_TEST#QUICK|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|NULL|QUIT|FAIL|ERRCODE:opaque\"\n"}],
-                "selected_flow":"[TEST FLOW:Normal]","dialect":"hh5k"
+                "selected_flow":"[TEST FLOW:Normal]","dialect":"standard"
             }
         }})).await?;
         let response = receive(&mut input).await?;
@@ -4002,7 +4002,7 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         assert_eq!(report["runtime_verification"], "unchecked");
         send(&mut output, json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{
             "name":"validate_ini_bundle","arguments":{
-                "files":[],"selected_flow":"[TEST FLOW:Normal]","dialect":"hh5k"
+                "files":[],"selected_flow":"[TEST FLOW:Normal]","dialect":"standard"
             }
         }})).await?;
         let rejected = receive(&mut input).await?;
@@ -4012,7 +4012,7 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         for arguments in [
             json!({"files":[],"selected_flow":"[TEST FLOW:Normal]"}),
             json!({"files":[],"selected_flow":"[TEST FLOW:Normal]","dialect":"guessed"}),
-            json!({"files":[],"selected_flow":"[TEST FLOW:Normal]","dialect":"hh5k","execute":true}),
+            json!({"files":[],"selected_flow":"[TEST FLOW:Normal]","dialect":"standard","execute":true}),
         ] {
             send(&mut output, json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{
                 "name":"validate_ini_bundle","arguments":arguments
@@ -4104,7 +4104,7 @@ fn review_regression_empty_optional_values_are_rejected() {
 fn bundle_arguments(text: &str) -> serde_json::Value {
     serde_json::json!({
         "files": [{"name": "MAIN_FLOW.ini", "text": text}],
-        "selected_flow": "[TEST FLOW:Normal]", "dialect": "hh5k"
+        "selected_flow": "[TEST FLOW:Normal]", "dialect": "standard"
     })
 }
 
@@ -4272,6 +4272,32 @@ async fn bind_composition_review(mut arguments: serde_json::Value) -> Result<ser
         }
     }
     Ok(arguments)
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn compose_requires_reviews_bound_to_the_requested_station() -> Result<()> {
+    let mut arguments = reviewed_composition_arguments().await?;
+    let original = compose_report(arguments.clone()).await?;
+    arguments["comparison"]["plan"]["station"] = "Fixture Station B".into();
+    let stale = compose_report(arguments.clone()).await?;
+    assert_eq!(stale["ready_for_review"], false);
+    for subject in ["plan", "base", "settings", "template_pack"] {
+        assert_ne!(
+            stale["input_identities"][subject], original["input_identities"][subject],
+            "{subject}"
+        );
+    }
+
+    let mut reviewed = bind_composition_review(arguments).await?;
+    for subject in ["plan", "base", "settings"] {
+        reviewed["review"][subject]["kind"] = "operator_review".into();
+    }
+    reviewed["template_pack"]["approval"]["kind"] = "operator_review".into();
+    let report = compose_report(reviewed).await?;
+    assert_eq!(report["ready_for_review"], true, "{report}");
+    assert_eq!(report["export"], "not_performed");
+    Ok(())
 }
 
 #[cfg(feature = "mcp")]
@@ -11687,7 +11713,7 @@ async fn bundle_dialect_preserves_rows_and_reports_compatibility() -> Result<()>
         report["script_sections"][0]["rows"][0]["segments"][8],
         "historical"
     );
-    for (dialect, expected) in [("checker_legacy", "incomplete"), ("hh5k", "invalid")] {
+    for (dialect, expected) in [("checker_legacy", "incomplete"), ("standard", "invalid")] {
         let mut arguments = bundle_arguments(&format!(
             "{prefix}A=\"DLL|F|NULL|NULL|1|*V:Routes-After#|FAIL\"\n[Routes]\nAfter=next\n"
         ));

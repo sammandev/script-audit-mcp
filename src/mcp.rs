@@ -1047,7 +1047,7 @@ mod tests {
             ),
             (
                 "review-ini-bundle",
-                json!({"selected_flow": "[TEST FLOW:Normal]", "dialect": "hh5k"}),
+                json!({"selected_flow": "[TEST FLOW:Normal]", "dialect": "standard"}),
             ),
             (
                 "plan-to-bundle",
@@ -1077,11 +1077,24 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn bundle_dialect_uses_project_neutral_wire_values()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use crate::bundle::BundleDialect;
+
+        for name in ["standard", "checker_legacy"] {
+            let dialect: BundleDialect = serde_json::from_value(json!(name))?;
+            assert_eq!(serde_json::to_value(dialect)?, json!(name));
+        }
+        assert!(serde_json::from_value::<BundleDialect>(json!("hh5k")).is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bundle_preflight_errors_skip_catalog()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let server = McpServer::new(Arc::new(UnavailableCatalog));
-        let bundle = json!({"files": [], "selected_flow": "", "dialect": "hh5k"});
+        let bundle = json!({"files": [], "selected_flow": "", "dialect": "standard"});
         let comparison = json!({
             "bundle": bundle,
             "plan": {
@@ -1121,7 +1134,7 @@ mod tests {
         let bundle = json!({
             "files": [{"name": "TEST_SPEC.ini", "text": "[SPEC]\nA=1\n"}],
             "selected_flow": "[TEST FLOW:Normal]",
-            "dialect": "hh5k"
+            "dialect": "standard"
         });
         let plan = json!({
             "controlling_source": "fixture", "station": "Normal", "requirements": [],

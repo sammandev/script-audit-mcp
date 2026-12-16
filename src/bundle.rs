@@ -33,7 +33,7 @@ pub struct BundleFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BundleDialect {
-    Hh5k,
+    Standard,
     CheckerLegacy,
 }
 
@@ -821,7 +821,7 @@ fn validate_rows(
                     .iter()
                     .any(|token| target.eq_ignore_ascii_case(token))
                 {
-                    let mut issue = located("control_flow", "DIALECT_TOKEN_CASE", "HH5K control tokens require uppercase; legacy interpretation is not runtime proof.").field(field, Some(target));
+                    let mut issue = located("control_flow", "DIALECT_TOKEN_CASE", "The standard dialect requires uppercase control tokens; legacy interpretation is not runtime proof.").field(field, Some(target));
                     if dialect == BundleDialect::CheckerLegacy {
                         issue = issue.unchecked();
                     }

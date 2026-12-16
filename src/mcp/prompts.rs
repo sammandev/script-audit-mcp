@@ -69,11 +69,11 @@ const SPECS: [Spec; 7] = [
         description: "Validate supplied INI bundle files for one flow and explain every finding by layer.",
         arguments: &[
             SELECTED_FLOW,
-            ("dialect", "Bundle dialect: hh5k or checker_legacy.", true),
+            ("dialect", "Bundle dialect: standard or checker_legacy.", true),
             DEVICE_SCOPE,
         ],
         any_of: &[],
-        choices: &[("dialect", &["hh5k", "checker_legacy"])],
+        choices: &[("dialect", &["standard", "checker_legacy"])],
         render: review_ini_bundle,
     },
     Spec {
@@ -308,7 +308,7 @@ fn plan_to_bundle(arguments: &Arguments) -> String {
         "Turn the approved test plan into a reviewable INI bundle draft for flow {flow}, variant {variant}.
 
 1. Extract structured requirements from the plan the user supplied, keeping a source and revision for each. Do not invent limits, rates, or settings.
-2. Call `compare_plan_to_bundle` with the base `bundle` (all six files, `selected_flow` \"{flow}\", `dialect` \"hh5k\"), the `plan`, and `flow_variant` \"{variant}\".
+2. Call `compare_plan_to_bundle` with the base `bundle` (all six files, `selected_flow` \"{flow}\", `dialect` \"standard\"), the `plan`, and `flow_variant` \"{variant}\".
 3. Report coverage, conflicts, and blockers. Ask the user to resolve each conflict, and stop if blockers remain.
 4. Call `compose_ini_bundle` with that request as `comparison`, plus a `flow_anchor` and the `station_settings` the user approves. The result is a read-only draft and diff.
 5. Call `validate_ini_bundle` on the drafted files and present the diff, validation status, and remaining approval gates. Nothing is exported without explicit user approval.

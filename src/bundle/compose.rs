@@ -187,24 +187,19 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
             }
         }
     }
+    let station = request.comparison.plan.station.as_str();
     let template_identity = request
         .template_pack
         .as_ref()
-        .map(|pack| {
-            identity(&json!({
-                "id":pack.id,"version":pack.version,"source":pack.source,
-                "corrected":pack.corrected,"corrections":pack.corrections,
-                "unresolved_questions":pack.unresolved_questions
-            }))
-        })
+        .map(|pack| pack_identity(station, pack))
         .transpose()?;
     let identities = json!({
         "plan":identity(&request.comparison.plan)?,
-        "base":identity(&request.comparison.bundle)?,
-        "settings":identity(&json!({"base":request.comparison.bundle,"references":request.station_settings}))?,
+        "base":identity(&json!({"station":station,"bundle":request.comparison.bundle}))?,
+        "settings":identity(&json!({"station":station,"base":request.comparison.bundle,"references":request.station_settings}))?,
         "template_pack":template_identity,
         "procedures":request.procedure_templates.iter().map(|item| {
-            Ok((item.requirement_id.clone(), pack_identity(&item.template_pack)?))
+            Ok((item.requirement_id.clone(), pack_identity(station, &item.template_pack)?))
         }).collect::<Result<BTreeMap<_, _>>>()?,
         "catalog":identity(&catalog)?,
         "flow":identity(&json!({"selected_flow":request.comparison.bundle.selected_flow,
@@ -328,8 +323,8 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
             allowed = false;
         }
     }
-    if request.comparison.bundle.dialect != BundleDialect::Hh5k {
-        blockers.push("This composer supports explicit hh5k flow only.".into());
+    if request.comparison.bundle.dialect != BundleDialect::Standard {
+        blockers.push("Bundle composition requires the standard dialect.".into());
         allowed = false;
     }
     if !request.comparison.plan.sources.iter().any(|source| {
@@ -337,9 +332,9 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
             && source.approved
             && source.kind != plan::SourceKind::Example
             && !source.revision.trim().is_empty()
-    }) || request.comparison.plan.station != "HH5K Wireless Test_2"
+    }) || station.trim().is_empty()
     {
-        blockers.push("Reviewed controlling requirements and HH5K Wireless Test_2 station identity are required.".into());
+        blockers.push("Reviewed controlling requirements and an explicit station identity are required.".into());
         allowed = false;
     }
     let (conflicts, decisions) = plan::resolve_conflicts(&request.comparison.plan, &mut blockers);
@@ -516,7 +511,7 @@ fn compose_checked(checked: CheckedComposition, engine: &Engine) -> Result<Value
     secrets.extend(super::diagnostic_secrets(&super::ValidateBundleRequest {
         files: original.clone(),
         selected_flow: "[TEST FLOW:Normal]".into(),
-        dialect: BundleDialect::Hh5k,
+        dialect: BundleDialect::Standard,
         device_scope: None,
         runtime_bindings: Vec::new(),
         sensitive_values: Vec::new(),
@@ -668,9 +663,9 @@ fn pack_bounds(pack: &TemplatePack) -> bool {
         && pack.corrected.text.len() <= 8192
 }
 
-fn pack_identity(pack: &TemplatePack) -> Result<String> {
+fn pack_identity(station: &str, pack: &TemplatePack) -> Result<String> {
     identity(
-        &json!({"id":pack.id,"version":pack.version,"source":pack.source,
+        &json!({"station":station,"id":pack.id,"version":pack.version,"source":pack.source,
         "corrected":pack.corrected,"corrections":pack.corrections,"unresolved_questions":pack.unresolved_questions}),
     )
 }

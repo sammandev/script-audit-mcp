@@ -12,9 +12,9 @@ An INI bundle is a set of logical files that together define a test station's fl
 
 Each row is `LABEL = "DEVICE|FUNCTION|PARAMETER|CRITERIA|TIMEOUT|PASS|FAIL|ERROR_CODE"`. The quoted value is a Script line. See `docs://script-grammar`.
 
-## `hh5k`
+## `standard`
 
-The current station dialect, and the only one `compose_ini_bundle` supports.
+The project-neutral strict dialect, and the only one `compose_ini_bundle` supports.
 
 - Seven core fields plus an optional eighth error code. Fields beyond the eighth are an error.
 - Timeout is decimal digits (zero allowed) or `NULL`. This is looser than `compose_line`, which needs a positive integer.
@@ -43,4 +43,4 @@ Findings are grouped into `structure`, `control_flow`, `references`, and `catalo
 
 ## Plans and drafts
 
-`compare_plan_to_bundle` checks structured test-plan requirements against a bundle for an explicit `flow_variant` (`normal` or `sampling`). `compose_ini_bundle` returns a read-only draft and diff for the HH5K Wireless Test_2 station. Missing limits, settings, or unsupported encodings appear as blockers. Export needs separate user approval.
+`compare_plan_to_bundle` checks structured test-plan requirements against a bundle for an explicit `flow_variant` (`normal` or `sampling`). `compose_ini_bundle` returns a read-only draft and diff for the station named in `plan.station`, with reviewed base, settings, and templates bound to that station. Missing limits, settings, or unsupported encodings appear as blockers. Export needs separate user approval.

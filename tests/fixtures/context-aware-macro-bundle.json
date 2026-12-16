@@ -14,7 +14,7 @@
     }
   ],
   "selected_flow": "[TEST FLOW:Normal]",
-  "dialect": "hh5k",
+  "dialect": "standard",
   "runtime_bindings": [],
   "sensitive_values": []
 }

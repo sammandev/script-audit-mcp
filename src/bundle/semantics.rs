@@ -549,7 +549,7 @@ impl<'a> Analyzer<'a, '_> {
                 &run.section.rows[index].fail_path
             };
             if has_reference(raw) {
-                let mut issue = BundleDiagnostic::new("control_flow", "DIALECT_TOKEN_CASE", "HH5K control tokens require uppercase; legacy interpretation is not runtime proof.")
+                let mut issue = BundleDiagnostic::new("control_flow", "DIALECT_TOKEN_CASE", "The standard dialect requires uppercase control tokens; legacy interpretation is not runtime proof.")
                     .at(&run.section.source, run.section.rows[index].line, Some(&run.section.name), Some(&run.section.rows[index].label_raw))
                     .field(if pass { "pass_path" } else { "fail_path" }, Some(token));
                 if self.legacy {

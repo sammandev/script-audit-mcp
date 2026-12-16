@@ -1229,7 +1229,7 @@ mod tests {
         let bundle: crate::bundle::ValidateBundleRequest = serde_json::from_value(serde_json::json!({
             "files": [{"name": "MAIN_FLOW.ini", "text": "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"SSH|SENDSTR|payload|NULL|1|NEXT|FAIL\"\n"}],
             "selected_flow": "[TEST FLOW:Normal]",
-            "dialect": "hh5k"
+            "dialect": "standard"
         }))
         .map_err(|error| Error::Knowledge(error.to_string()))?;
         let validate = || {
@@ -1289,7 +1289,7 @@ mod tests {
             "bundle": {
                 "files": [{"name": "MAIN_FLOW.ini", "text": "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"SSH|SENDSTR|payload|NULL|1|QUIT|FAIL\"\n"}],
                 "selected_flow": "[TEST FLOW:Normal]",
-                "dialect": "hh5k"
+                "dialect": "standard"
             },
             "plan": {
                 "controlling_source": "plan", "station": "Normal",

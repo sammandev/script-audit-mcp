@@ -37,7 +37,7 @@ const DOCS: [(&str, &str, &str, &str, &str); 3] = [
         "docs://ini-bundle-dialects",
         "ini-bundle-dialects",
         "INI Bundle Dialects",
-        "INI bundle files and the hh5k and checker_legacy dialect rules used by the bundle tools.",
+        "INI bundle files and the standard and checker_legacy dialect rules used by the bundle tools.",
         include_str!("../../resources/docs/ini-bundle-dialects.md"),
     ),
 ];

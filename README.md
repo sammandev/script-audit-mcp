@@ -183,7 +183,7 @@ Catalog resources are `application/json`; segments are percent-decoded. Unknown 
 
 ### Prompts
 
-`compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, `troubleshoot-failing-line`, and `diagnose-dut-issue` render one user message naming the tools to call in order. Required arguments, unknown arguments, and enumerated choices (`dialect`: `hh5k`/`checker_legacy`; `flow_variant`: `normal`/`sampling`) are enforced with `-32602`.
+`compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, `troubleshoot-failing-line`, and `diagnose-dut-issue` render one user message naming the tools to call in order. Required arguments, unknown arguments, and enumerated choices (`dialect`: `standard`/`checker_legacy`; `flow_variant`: `normal`/`sampling`) are enforced with `-32602`.
 
 `device` is the script dispatch token, such as `SSH` or `DLLWIFI_TEST`. Interface names such as `WIFI_TEST` are accepted as aliases by discovery tools when unambiguous (ADR 0009); `compose_line` requires the exact Script device. DLL mode suffixes `#QUICK` and `#PROXY` are preserved. `device_scope` selects knowledge separately; it defaults to the resolved interface. Matching scope overrides Global links by name. On catalogs exposing web migration 0015's `mcp_v2_function_parameters` and `mcp_v2_function_criteria` views, linked definitions resolve to the exact row owned by the selected Function. On older catalogs, definitions resolve at the link's own scope, then Global. Unrelated scopes are excluded.
 
@@ -254,7 +254,7 @@ Call `validate_ini_bundle` with supplied contents, never server filesystem paths
     }
   ],
   "selected_flow": "[TEST FLOW:Normal]",
-  "dialect": "hh5k",
+  "dialect": "standard",
   "device_scope": "QSPR",
   "runtime_bindings": []
 }
@@ -269,7 +269,7 @@ it reads one blocking, read-only, repeatable-read catalog snapshot for all
 Function and scoped definition checks. With no execution rows, validation does
 not read the catalog or report catalog errors.
 
-The `hh5k` dialect accepts seven core fields and an optional eighth error code.
+The `standard` dialect accepts seven core fields and an optional eighth error code.
 The third field is PARAM and the fourth is CRITERIA. Decimal numeric timeouts
 (including zero) and `NULL` match checker compatibility; this differs from the
 positive timeout required by `compose_line`. Known dispatch suffixes are uppercase
@@ -277,7 +277,7 @@ positive timeout required by `compose_line`. Known dispatch suffixes are upperca
 eighth field is allowed. Nonempty codes require `ERRCODE:<token>` or
 `ErrorCode:<token>` syntax, case-insensitively; their meaning remains opaque.
 Five-field rows and extra fields are incompatible with strict bundle syntax.
-HH5K assignment values use their first and last double quotes as the outer
+Standard assignment values use their first and last double quotes as the outer
 wrapper; embedded double quotes are preserved as literal payload bytes. A missing
 outer closing quote remains invalid. This is not a pipe-escaping scheme or proof
 of SFIS argument semantics. `checker_legacy` retains its strict embedded-quote
@@ -356,12 +356,12 @@ or the production catalog:
       "text": "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nTX=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|BAND=6G&ANT=1,2,4,8&STANDARD=11AG&FREQ=6115&BW=20&DATA_RATE=OFDM6&TX_TARGET_POWER=15.5dBm|POWER=-1~2dB&EVM=<-35dB|1|QUIT|FAIL\"\n"
     }],
     "selected_flow": "[TEST FLOW:Normal]",
-    "dialect": "hh5k"
+    "dialect": "standard"
   },
   "flow_variant": "normal",
   "plan": {
     "controlling_source": "plan",
-    "station": "HH5K Wireless Test_2",
+    "station": "Example Wireless Station",
     "sources": [{"id":"plan","revision":"3.8","kind":"test_plan","approved":true}],
     "requirements": [{
       "id": "TX-OFDM6",
@@ -430,7 +430,7 @@ strict/inclusive semantics and stays unknown. The named grammar rejects another
 operators are `lt`, `le`, `eq`, `ge`, and `gt`; different operators do not match.
 An optional TX packet count compares `FRAME_COUNT` exactly.
 
-The attached HH5K station TX macros do not pass `BAND` or `FRAME_COUNT` directly
+In the reference station bundle, the TX macros do not pass `BAND` or `FRAME_COUNT` directly
 to `TX_MULTI_VERIFICATION`. When a measurement lacks `BAND`, comparison can use
 a catalog-validated `DUT_INITIALIZE` with an explicit band only if every supported
 path to that measurement crosses successful initialization. Intervening DUT
@@ -675,9 +675,9 @@ not carry context into subsequent requests or modify source files.
 ## Reviewed Normal And Sampling Draft Previews
 
 `compose_ini_bundle` adds mandatory 6 GHz Wi-Fi TX, AX160/BE320 RX, and supported
-calibration/lifecycle procedures, plus Bluetooth setup/TX/RX, to a supplied
-HH5K Wireless Test_2 base. Select `flow_variant: "normal"` or `"sampling"`,
-`bundle.selected_flow`, and `bundle.dialect: "hh5k"` explicitly inside `comparison`.
+calibration/lifecycle procedures, plus Bluetooth setup/TX/RX, to an approved
+base for the caller's `plan.station`. Select `flow_variant: "normal"` or `"sampling"`,
+`bundle.selected_flow`, and `bundle.dialect: "standard"` explicitly inside `comparison`.
 Normal expands applicable mandatory requirements only. Sampling retains those
 requirements and adds every specified sampling requirement; it never substitutes
 sampling tests for mandatory tests. Flow section names are caller-supplied identifiers,
@@ -747,6 +747,8 @@ The composition request contains:
 - `review`: separate `plan`, `base`, and `settings` approvals. Each approval has
   `subject_identity`, `approver`, `evidence`, and `kind` (`operator_review` or
   `synthetic_fixture`). Submit null initially to inspect current input identities.
+  Base, settings, and template approvals are bound to the explicit station.
+  Refresh approvals against the current preview after upgrading or changing stations.
 - `draft_approval`: optional claim using the same approval fields, with
   `subject_identity` equal to the exact current `draft_identity`. This is separate
   from input approvals. Omit it for initial review; the client obtains human
