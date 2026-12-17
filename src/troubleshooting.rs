@@ -86,13 +86,16 @@ pub struct SearchQuery {
     /// Script device or Interface. Global guides are always included.
     pub device: Option<String>,
     pub function: Option<String>,
-    /// Category key from `list_troubleshooting_facets`.
+    #[serde(skip)]
+    #[schemars(skip)]
     pub category: Option<String>,
     /// Project key from `list_troubleshooting_facets`.
     pub project: Option<String>,
     /// Words that must all appear in the title, description, symptom, root cause,
     /// final solution or notes.
     pub text: Option<String>,
+    #[serde(skip)]
+    #[schemars(skip)]
     pub cursor: Option<String>,
     /// 1-100, default 20.
     pub limit: Option<u32>,
@@ -117,7 +120,10 @@ pub struct GuideSummary {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct SearchPage {
     pub guides: Vec<GuideSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Matches before `limit` was applied.
+    pub total_matches: usize,
+    #[serde(skip)]
+    #[schemars(skip)]
     pub next_cursor: Option<String>,
 }
 
@@ -256,9 +262,11 @@ impl Library {
                 guide.id,
             )
         });
+        let total_matches = guides.len();
         let (page, next_cursor) = window.apply(guides);
         Ok(SearchPage {
             guides: page.into_iter().map(|guide| self.summary(guide)).collect(),
+            total_matches,
             next_cursor,
         })
     }
@@ -818,6 +826,10 @@ mod tests {
                 },
                 None,
             )?;
+            assert_eq!(page.total_matches, 4);
+            assert!(
+                serde_json::to_value(&page).is_ok_and(|value| value.get("next_cursor").is_none())
+            );
             seen.extend(ids(&page));
             cursor = page.next_cursor;
             if cursor.is_none() {
@@ -825,6 +837,12 @@ mod tests {
             }
         }
         assert_eq!(seen, [G4, G3, G2, G1]);
+        for removed in ["category", "cursor"] {
+            assert!(
+                serde_json::from_value::<SearchQuery>(serde_json::json!({(removed): "old"}))
+                    .is_err()
+            );
+        }
         Ok(())
     }
 

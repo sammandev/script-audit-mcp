@@ -957,7 +957,7 @@ impl Resolver<'_, '_> {
             "references",
             code,
             if code == "DUT_SLOT_REQUIRED" {
-                "Supply dut_slot to resolve this Setting reference against one numbered section."
+                "This Setting reference depends on a DUT slot and cannot be resolved to one numbered section."
             } else {
                 "Reference could not be statically verified from supplied contents."
             },

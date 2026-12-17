@@ -24,11 +24,6 @@ const DEVICE: (&str, &str, bool) = (
     "Script device token, such as SSH or DLLWIFI_TEST (an Interface name is accepted).",
     true,
 );
-const DEVICE_SCOPE: (&str, &str, bool) = (
-    "device_scope",
-    "Optional Device scope for scoped definitions. Defaults to the resolved Interface.",
-    false,
-);
 const LINE: (&str, &str, bool) = ("line", "The Script line, pipe-delimited.", true);
 const SELECTED_FLOW: (&str, &str, bool) = (
     "selected_flow",
@@ -48,7 +43,6 @@ const SPECS: [Spec; 7] = [
                 "What the step must do or measure, in plain words.",
                 true,
             ),
-            DEVICE_SCOPE,
         ],
         any_of: &[],
         choices: &[],
@@ -58,7 +52,7 @@ const SPECS: [Spec; 7] = [
         name: "explain-script-line",
         title: "Explain a Script Line",
         description: "Split a Script line into its fields and explain each against the catalog definitions.",
-        arguments: &[LINE, DEVICE_SCOPE],
+        arguments: &[LINE],
         any_of: &[],
         choices: &[],
         render: explain_script_line,
@@ -74,7 +68,6 @@ const SPECS: [Spec; 7] = [
                 "Bundle dialect: standard or checker_legacy.",
                 true,
             ),
-            DEVICE_SCOPE,
         ],
         any_of: &[],
         choices: &[("dialect", &["standard", "checker_legacy"])],
@@ -115,7 +108,6 @@ const SPECS: [Spec; 7] = [
         arguments: &[
             LINE,
             ("symptom", "Optional observed error or behaviour.", false),
-            DEVICE_SCOPE,
         ],
         any_of: &[],
         choices: &[],
@@ -242,30 +234,21 @@ impl Arguments {
     fn required(&self, name: &str) -> &str {
         self.get(name).unwrap_or_default()
     }
-
-    /// `, device_scope "X"` when a Device scope was supplied.
-    fn scope_clause(&self) -> String {
-        self.get("device_scope")
-            .map(|scope| format!(" with `device_scope` \"{scope}\""))
-            .unwrap_or_default()
-    }
 }
 
 fn compose_test_step(arguments: &Arguments) -> String {
     let device = arguments.required("device");
     let goal = arguments.required("goal");
-    let scope = arguments.scope_clause();
     format!(
         "Compose one Script line on Script device \"{device}\" that does this: {goal}
 
 Use the Script Audit tools in this order and do not invent values:
-1. Call `get_device` with `device` \"{device}\" to confirm the Script device and see its readiness counts. On \"unknown_device\", pick from the returned candidates.
-2. Call `search_catalog` with a `query` built from the goal, or `list_functions` with `device` \"{device}\" and `composable_only` true, to choose a Function.
-3. Call `get_function_readiness` for the chosen Function. Only a \"ready\" Function can be composed as a line. Otherwise explain the blockers and stop.
-4. Call `get_function`{scope} for its parameters, criteria, value patterns, and Examples. Use `list_examples` only for a broader paged search.
-5. Ask the user for any required value you cannot source from the goal, the definitions, or an Example, including the pass and fail flow targets. Never apply a default automatically.
-6. Call `compose_line` with `device`, `function`, `params`, `criteria`, an explicit `timeout` in milliseconds, `pass_path`, and `fail_path`{scope}. Add `error_code` only when the user gives one.
-7. Call `validate_line` on the result and report the line, its status, and any diagnostics.
+1. Call `list_functions` with `device_name` \"{device}\", or use `search_catalog` with a `query` built from the goal, to choose a Function on that device. On \"unknown_device\", pick from the returned candidates.
+2. Call `get_function_readiness` for the chosen Function. Only a \"ready\" Function can be composed as a line. Otherwise explain the blockers and stop.
+3. Call `get_function` with `device_name` and `function_name` for its parameters, criteria, value patterns, and Examples. Use `list_examples` for a broader search.
+4. Ask the user for any required value you cannot source from the goal, the definitions, or an Example, including the pass and fail flow targets. Never apply a default automatically.
+5. Call `compose_line` with `device`, `function`, `params`, `criteria`, an explicit `timeout` in milliseconds, `pass_path`, and `fail_path`. Add `error_code` only when the user gives one.
+6. Call `validate_line` on the result and report the line, its status, and any diagnostics.
 
 The resource docs://script-grammar describes the line grammar."
     )
@@ -273,13 +256,12 @@ The resource docs://script-grammar describes the line grammar."
 
 fn explain_script_line(arguments: &Arguments) -> String {
     let line = arguments.required("line");
-    let scope = arguments.scope_clause();
     format!(
         "Explain this Script input field by field:
 
 {line}
 
-1. Call `validate_line` with `line` set to the input above and `include_fields` true{scope}. Inspect input_context.kind, effective_line, dispatch_kind, status, diagnostics, and the annotated fields.
+1. Call `validate_line` with `line` set to the input above and `include_fields` true. Inspect input_context.kind, effective_line, dispatch_kind, status, diagnostics, and the annotated fields.
 2. For dispatch_kind catalog_function, call `get_function` for the Function's descriptions, value patterns, and Examples. Use `get_definition` for any field whose definition is missing or unclear.
 3. For dispatch_kind macro_invocation, do not call `get_function` with the dynamic MACRO target. Request MAIN_FLOW.ini, MACRO_LIST.ini, and referenced setting/spec files, then call `validate_ini_bundle`. Explain concrete child values only from resolver-proven execution rows.
 4. Explain the Script device or MACRO target, the Function or expanded child Function, each parameter and criterion (value, meaning, unit, and whether it is required), timeout, pass/fail paths, and any error-code field. Identify `*V:Section#` and runtime references as unresolved at line scope. A wrapped input is not a complete bundle validation.
@@ -291,12 +273,11 @@ Read docs://script-grammar, docs://script-devices, and docs://ini-bundle-dialect
 fn review_ini_bundle(arguments: &Arguments) -> String {
     let flow = arguments.required("selected_flow");
     let dialect = arguments.required("dialect");
-    let scope = arguments.scope_clause();
     format!(
         "Review the INI bundle files the user supplied for flow {flow} in the {dialect} dialect.
 
 1. Collect the files as name and text pairs. MAIN_FLOW.ini is required, and MACRO_LIST.ini enables macro checks. Ask for any that are missing.
-2. Call `validate_ini_bundle` with `files`, `selected_flow` \"{flow}\", and `dialect` \"{dialect}\"{scope}. Pass `runtime_bindings` only for values the user states, and list secrets in `sensitive_values`.
+2. Call `validate_ini_bundle` with `files`, `selected_flow` \"{flow}\", and `dialect` \"{dialect}\". Pass `runtime_bindings` only for values the user states.
 3. Group findings by layer (structure, control flow, references, catalog) and severity. For each catalog finding, call `validate_line` with `include_fields` true on the row, then call `get_function` for the Function it uses.
 4. For a fixable row, propose a corrected line and confirm it with `validate_line`.
 5. Summarize the overall status, the blockers, and what remains unchecked. Never claim runtime behaviour the report marks as unchecked.
@@ -330,17 +311,15 @@ fn audit_function_readiness(arguments: &Arguments) -> String {
     format!(
         "Audit readiness for Script device \"{device}\", {target}.
 
-1. Call `get_device` with `device` \"{device}\" for its readiness counts and linked fields.
-2. Call `list_functions` with `device` \"{device}\" to list each Function's readiness, unless a single Function was named.
-3. For each Function that is not \"ready\", call `get_function_readiness` and record its line issues, bundle issues, and unaudited script keys.
-4. For a linked field with no definition, call `get_definition` and `find_functions_using` to see whether it is defined elsewhere or in another Device scope.
-5. Report a table of Function, readiness, and blockers, grouped by cause (missing definition, unsupported grammar, unaudited keys). Suggest catalog fixes, and do not compose lines for Functions that are not ready."
+1. Call `list_functions` with `device_name` \"{device}\" for the Function directory, unless a single Function was named.
+2. For each Function to audit, call `get_function_readiness` and record its status, line issues, bundle issues, and unaudited script keys.
+3. For a linked field with no definition, call `get_definition` and `find_functions_using` to see whether it is defined elsewhere or in another Device scope.
+4. Report a table of Function, readiness, and blockers, grouped by cause (missing definition, unsupported grammar, unaudited keys). Suggest catalog fixes, and do not compose lines for Functions that are not ready."
     )
 }
 
 fn troubleshoot_failing_line(arguments: &Arguments) -> String {
     let line = arguments.required("line");
-    let scope = arguments.scope_clause();
     let symptom = arguments
         .get("symptom")
         .map(|symptom| format!("\nObserved symptom: {symptom}\n"))
@@ -350,7 +329,7 @@ fn troubleshoot_failing_line(arguments: &Arguments) -> String {
 
 {line}
 {symptom}
-1. Call `validate_line` with `line` set to the line above and `include_fields` true{scope}. Read each diagnostic's code, field, and message, plus the annotated field definitions.
+1. Call `validate_line` with `line` set to the line above and `include_fields` true. Read each diagnostic's code, field, and message, plus the annotated field definitions.
 2. On \"unknown_device\" or \"unknown_function\", use the returned candidates, `list_devices`, or `search_catalog` to find the intended target.
 3. Call `get_function_readiness` and `get_function` to check grammar support, required fields, value patterns, and known criteria.
 4. Build the corrected line with `compose_line`, confirm it with `validate_line`, and explain each change. If the line is valid but the runtime still fails, say which parts the server cannot check, such as runtime references.

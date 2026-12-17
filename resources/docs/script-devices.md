@@ -4,11 +4,9 @@
 
 | Term | What it is | Where it appears |
 | --- | --- | --- |
-| **Script device** | The first field of a Script line, such as `SSH` or `DLLQSPR#QUICK`. It is the engine dispatch target. | `device` argument of line and discovery tools |
-| **Device scope** | The Device name on a definition, link, or Example. Blank means Global (shared) knowledge. | `device_scope` argument. `resolution` labels `global`/`scoped`. |
+| **Script device** | The first field of a Script line, such as `SSH` or `DLLQSPR#QUICK`. It is the engine dispatch target. | `device` argument, or `device_name` for `list_functions` and `get_function` |
+| **Device scope** | The Device name on a definition, link, or Example. Blank means Global (shared) knowledge. | Returned definition scope and `global`/`scoped` resolution labels |
 | **Interface** | The channel or family a Function executes through, such as `SSH`, `QSPR`, or `WIFI_TEST`. | Function identity `(source, interface, name)` |
-
-Do not pass a Device scope as `device`, or a Script device as `device_scope`.
 
 ## Forming a Script device
 
@@ -19,7 +17,7 @@ Do not pass a Device scope as `device`, or a Script device as `device_scope`.
 
 ## Interface aliases
 
-Discovery tools (`get_device`, `list_functions`, `get_function`, `list_function_fields`, `list_examples`, `get_function_readiness`, and the `catalog://` resources) also accept a bare Interface name when it maps to exactly one Script device. `WIFI_TEST` resolves to `DLLWIFI_TEST`. Such results carry `script_device` and `matched_by: "interface"`.
+Discovery tools (`get_device`, `list_functions`, `get_function`, `list_function_fields`, `list_examples`, `get_function_readiness`, and the `catalog://` resources) also accept a bare Interface name when it maps to exactly one Script device. `WIFI_TEST` resolves to `DLLWIFI_TEST`. The directory returns the canonical `device_name`. Detailed discovery results can include `script_device` and `matched_by: "interface"`.
 
 Line tools (`compose_line` and `validate_line`) dispatch on the literal Script device and never alias. An unknown Script device returns `unknown_device` with close `candidates`.
 
@@ -27,6 +25,6 @@ Line tools (`compose_line` and `validate_line`) dispatch on the literal Script d
 
 ## Device scope resolution
 
-- When `device_scope` is omitted, it defaults to the resolved Interface.
+- The resolved Interface determines the Device scope. It is not a separate tool argument.
 - Links with the matching scope override Global links with the same name.
-- On web migration-0015 catalogs, a link belonging to the selected Function's own Interface resolves to the exact row owned by that Function. An explicit scope naming another Interface uses that scope's compatibility definition without mixing link metadata across Functions. On older catalogs, definitions resolve at the exact scope first, then Global. Unrelated scopes are never merged.
+- On web migration-0015 catalogs, a link belonging to the selected Function's own Interface resolves to the exact row owned by that Function. On older catalogs, definitions resolve at the exact scope first, then Global. Unrelated scopes are never merged.

@@ -50,13 +50,17 @@ pub struct ValidateBundleRequest {
     pub files: Vec<BundleFile>,
     pub selected_flow: String,
     pub dialect: BundleDialect,
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
     pub device_scope: Option<String>,
     /// Positive DUT slot used to resolve *V:Setting# and *V:Setting-Key#.
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
     pub dut_slot: Option<u32>,
     #[serde(default)]
     pub runtime_bindings: Vec<RuntimeBinding>,
-    /// Accepted for request compatibility. Does not mask returned values.
-    #[serde(default)]
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
     pub sensitive_values: Vec<String>,
     /// Include verbatim, unredacted source lines in located diagnostics.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -15,6 +15,5 @@
   ],
   "selected_flow": "[TEST FLOW:Normal]",
   "dialect": "standard",
-  "runtime_bindings": [],
-  "sensitive_values": []
+  "runtime_bindings": []
 }

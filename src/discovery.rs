@@ -86,6 +86,58 @@ pub struct FunctionFieldsList {
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FunctionDirectoryEntry {
+    pub function_name: String,
+    pub function_description: String,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FunctionDirectory {
+    pub device_name: String,
+    pub source: String,
+    pub device_description: Option<String>,
+    pub total_functions: usize,
+    pub functions: Vec<FunctionDirectoryEntry>,
+}
+
+impl FunctionDirectory {
+    pub(crate) fn from_rows(
+        device: &str,
+        source: &str,
+        rows: Vec<(String, FunctionDirectoryEntry)>,
+        limit: Option<u32>,
+    ) -> Result<Self> {
+        let interface = rows
+            .iter()
+            .map(|(interface, _)| interface)
+            .min()
+            .ok_or_else(|| crate::Error::UnknownDevice {
+                device: device.into(),
+                candidates: Vec::new(),
+            })?;
+        let device_name = script_device(source, interface);
+        let mut functions: Vec<_> = rows.into_iter().map(|(_, entry)| entry).collect();
+        functions.sort_by_cached_key(|entry| {
+            (
+                entry.function_name.to_ascii_uppercase(),
+                entry.function_name.clone(),
+            )
+        });
+        let total_functions = functions.len();
+        if let Some(limit) = limit {
+            functions.truncate(limit as usize);
+        }
+        Ok(Self {
+            device_name,
+            source: source.into(),
+            device_description: None,
+            total_functions,
+            functions,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct DeviceRow {
     pub script_device: String,
     pub source: String,
@@ -622,7 +674,6 @@ pub const MAX_PAGE_SIZE: u32 = 500;
 const CURSOR_PREFIX: &str = "fn1.";
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 pub const MAX_SEARCH_LIMIT: u32 = 100;
-const DEFAULT_EXAMPLE_LIMIT: u32 = 50;
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -676,17 +727,20 @@ pub struct ExampleQuery {
     pub function: Option<String>,
     /// Case-insensitive text matched against the script or its meaning.
     pub query: Option<String>,
-    /// Opaque `next_cursor` from a previous page.
+    #[serde(skip)]
+    #[schemars(skip)]
     pub cursor: Option<String>,
-    /// Page size, 1 to 500 (default 50).
+    /// Maximum Examples, 1 to 500. Omit for all matches.
     pub limit: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ExamplePage {
     pub examples: Vec<Example>,
-    /// Present while more Examples remain; pass it back as `cursor`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Matches before `limit` was applied.
+    pub total_matches: usize,
+    #[serde(skip)]
+    #[schemars(skip)]
     pub next_cursor: Option<String>,
 }
 
@@ -898,11 +952,7 @@ impl Engine {
     /// Stored Examples filtered by Script device and Function (as `get_function` matches them)
     /// and by a case-insensitive text query over script and meaning.
     pub fn list_examples(&self, query: &ExampleQuery) -> Result<ExamplePage> {
-        let window = Window::new(
-            query.cursor.as_deref(),
-            query.limit,
-            Some(DEFAULT_EXAMPLE_LIMIT),
-        )?;
+        let window = Window::new(query.cursor.as_deref(), query.limit, None)?;
         let mut examples: Vec<Example> = match query.device.as_deref() {
             Some(device) => {
                 let functions: Vec<&Function> = match query.function.as_deref() {
@@ -970,9 +1020,11 @@ impl Engine {
                 && left.script == right.script
                 && left.device_name.eq_ignore_ascii_case(&right.device_name)
         });
+        let total_matches = examples.len();
         let (examples, next_cursor) = window.apply(examples);
         Ok(ExamplePage {
             examples,
+            total_matches,
             next_cursor,
         })
     }

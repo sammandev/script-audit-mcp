@@ -124,6 +124,32 @@ pub trait Catalog: Send + Sync {
         self.snapshot()
     }
 
+    fn function_directory(
+        &self,
+        device: &str,
+        limit: Option<u32>,
+    ) -> Result<discovery::FunctionDirectory> {
+        let (source, interface) = device_target(device)?;
+        let rows = self
+            .device_snapshot(device)?
+            .functions
+            .into_iter()
+            .filter(|function| {
+                function.source == source && function.interface.eq_ignore_ascii_case(interface)
+            })
+            .map(|function| {
+                (
+                    function.interface,
+                    discovery::FunctionDirectoryEntry {
+                        function_name: function.name,
+                        function_description: function.description,
+                    },
+                )
+            })
+            .collect();
+        discovery::FunctionDirectory::from_rows(device, source, rows, limit)
+    }
+
     /// Like `device_snapshot`, for operations that also read Examples.
     fn device_snapshot_with_examples(&self, _device: &str) -> Result<Snapshot> {
         self.snapshot()

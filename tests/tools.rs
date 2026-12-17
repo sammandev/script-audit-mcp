@@ -1326,6 +1326,8 @@ fn list_examples_filters_by_device_function_and_text_and_pages() -> Result<()> {
         ..ExampleQuery::default()
     })?;
     assert_eq!(first.examples.len(), 1);
+    assert_eq!(first.total_matches, 2);
+    assert!(serde_json::to_value(&first).is_ok_and(|value| value.get("next_cursor").is_none()));
     let second = engine.list_examples(&ExampleQuery {
         limit: Some(1),
         cursor: first.next_cursor.clone(),
@@ -1333,6 +1335,19 @@ fn list_examples_filters_by_device_function_and_text_and_pages() -> Result<()> {
     })?;
     assert_eq!(second.examples[0].function_name, "TX_MULTI_VERIFICATION");
     assert_eq!(second.next_cursor, None);
+
+    let mut snapshot = fixture_snapshot();
+    let template = snapshot.examples[0].clone();
+    snapshot.examples = (0..60)
+        .map(|index| Example {
+            script: format!("{}-{index}", template.script),
+            ..template.clone()
+        })
+        .collect();
+    let all = Engine::new(snapshot).list_examples(&ExampleQuery::default())?;
+    assert_eq!(all.total_matches, 60);
+    assert_eq!(all.examples.len(), 60);
+    assert!(serde_json::from_value::<ExampleQuery>(serde_json::json!({"cursor":"old"})).is_err());
     Ok(())
 }
 
@@ -2875,7 +2890,9 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
             "get_function_readiness",
             server.get_function_readiness(args(wifi())?).await,
         ),
-        ("get_function", server.get_function(args(wifi())?).await),
+        ("get_function", server.get_function(args(json!({
+            "device_name": "DLLWIFI_TEST", "function_name": "TX_MULTI_VERIFICATION"
+        }))?).await),
         (
             "list_function_fields",
             server
@@ -2906,11 +2923,11 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
         ),
         (
             "list_functions",
-            server.list_functions(args(json!({}))?).await,
+            server.list_functions(args(json!({"device_name": "UNKNOWN"}))?).await,
         ),
         (
             "list_functions",
-            server.list_functions(args(json!({"device": "SSH"}))?).await,
+            server.list_functions(args(json!({"device_name": "SSH"}))?).await,
         ),
         (
             "compose_line",
@@ -2956,14 +2973,57 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
+async fn mcp_simplified_inputs_keep_function_detail() -> Result<()> {
+    use rmcp::handler::server::wrapper::Parameters;
+    use script_audit_mcp::mcp::McpServer;
+    use serde_json::json;
+
+    for tool in McpServer::tool_router().list_all() {
+        let schema = serde_json::to_string(&tool.input_schema).expect("serializable input schema");
+        for removed in [
+            "category",
+            "cursor",
+            "device_scope",
+            "dut_slot",
+            "sensitive_values",
+        ] {
+            assert!(
+                !schema.contains(&format!("\"{removed}\"")),
+                "{} still exposes {removed}",
+                tool.name
+            );
+        }
+    }
+
+    let server = McpServer::new(std::sync::Arc::new(MemoryCatalog));
+    let request = serde_json::from_value(json!({
+        "device_name": "DLLWIFI_TEST", "function_name": "TX_MULTI_VERIFICATION"
+    }))
+    .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    let result = server
+        .get_function(Parameters(request))
+        .await
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let detail = result.structured_content.unwrap_or_default();
+    assert_eq!(detail["function"]["name"], "TX_MULTI_VERIFICATION");
+    assert_eq!(detail["device_scope"], "WIFI_TEST");
+    assert!(detail["parameters"].is_array());
+    assert!(detail["criteria"].is_array());
+    assert!(detail["examples"].is_array());
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
 async fn mcp_catalog_tool_returns_structured_data() -> Result<()> {
     use rmcp::handler::server::wrapper::Parameters;
     use script_audit_mcp::mcp::{ListFunctionsRequest, McpServer};
     let server = McpServer::new(std::sync::Arc::new(MemoryCatalog));
     let result = server
         .list_functions(Parameters(ListFunctionsRequest {
-            device: Some("SSH".into()),
-            ..ListFunctionsRequest::default()
+            device_name: "SSH".into(),
+            limit: None,
         }))
         .await
         .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
@@ -3487,12 +3547,12 @@ async fn mcp_catalog_resources_mirror_their_tools() -> Result<()> {
         (
             "catalog://devices/DLLWIFI_TEST/functions",
             "list_functions",
-            json!({"device":"DLLWIFI_TEST"}),
+            json!({"device_name":"DLLWIFI_TEST"}),
         ),
         (
             "catalog://functions/SSH/OPEN",
             "get_function",
-            json!({"device":"SSH","name":"OPEN"}),
+            json!({"device_name":"SSH","function_name":"OPEN"}),
         ),
         (
             "catalog://definitions/parameter/ANT",
@@ -3924,8 +3984,8 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
             assert_eq!(rejected["result"]["isError"], true, "{rejected}");
         }
         for (index, (name, arguments)) in [
-            ("list_functions", json!({"device":"SSH"})),
-            ("get_function", json!({"device":"DLLWIFI_TEST","name":"TX_MULTI_VERIFICATION"})),
+            ("list_functions", json!({"device_name":"SSH"})),
+            ("get_function", json!({"device_name":"DLLWIFI_TEST","function_name":"TX_MULTI_VERIFICATION"})),
             ("compose_line", serde_json::to_value(wifi_request()).map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?),
             ("validate_line", json!({"line":"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|","include_fields":true})),
         ].into_iter().enumerate() {
@@ -3947,7 +4007,7 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
             "name":"validate_ini_bundle","arguments":{
                 "files":[{"name":"MAIN_FLOW.ini","text":source}],
                 "selected_flow":"[TEST FLOW:Normal]","dialect":"standard",
-                "device_scope":"QSPR","runtime_bindings":[]
+                "runtime_bindings":[]
             }
         }})).await?;
         let response = receive(&mut input).await?;
@@ -4164,10 +4224,18 @@ async fn compose_report_with_snapshot(
     arguments: serde_json::Value,
     snapshot: Snapshot,
 ) -> Result<serde_json::Value> {
-    let server =
-        script_audit_mcp::mcp::McpServer::new(std::sync::Arc::new(CompositionCatalog(snapshot)));
     let request = serde_json::from_value(arguments)
         .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    compose_typed_report(request, snapshot).await
+}
+
+#[cfg(feature = "mcp")]
+async fn compose_typed_report(
+    request: script_audit_mcp::bundle::compose::ComposeBundleRequest,
+    snapshot: Snapshot,
+) -> Result<serde_json::Value> {
+    let server =
+        script_audit_mcp::mcp::McpServer::new(std::sync::Arc::new(CompositionCatalog(snapshot)));
     let result = server
         .compose_ini_bundle(rmcp::handler::server::wrapper::Parameters(request))
         .await
@@ -4507,13 +4575,6 @@ async fn compose_draft_approval_cannot_clear_conflicts_sampling_or_invalidity() 
 async fn compose_draft_approval_preserves_claim_text_identity_and_states() -> Result<()> {
     use serde_json::json;
     let mut arguments = reviewed_composition_arguments().await?;
-    arguments["comparison"]["bundle"]["sensitive_values"] = json!([
-        "blocked",
-        "client_verification_required",
-        "sha256:",
-        "synthetic-secret"
-    ]);
-    let mut arguments = bind_composition_review(arguments).await?;
     let preview = compose_report(arguments.clone()).await?;
     arguments["draft_approval"] = json!({"subject_identity":preview["draft_identity"],
         "approver":"synthetic-secret", "evidence":"client_verification_required blocked synthetic-secret",
@@ -5483,7 +5544,6 @@ async fn compose_sampling_preserves_policy_states_and_supplied_policy_text() -> 
     use serde_json::json;
     let mut arguments = reviewed_composition_arguments().await?;
     arguments["comparison"]["flow_variant"] = json!("sampling");
-    arguments["comparison"]["bundle"]["sensitive_values"] = json!(["unchecked"]);
     arguments["comparison"]["plan"]["sampling_policy"] = json!({
         "rate":{"value":5,"unit":"%"},"schedule":"Synthetic unchecked schedule",
         "provenance":[{"source_id":"plan","revision":"3.8","excerpt":"Synthetic unchecked policy"}]
@@ -5834,9 +5894,7 @@ async fn compose_bluetooth_requires_current_templates_station_settings_and_scope
                     position: None,
                 });
             }
-            "wrong_scope" => {
-                arguments["comparison"]["bundle"]["device_scope"] = "OTHER-STATION".into()
-            }
+            "wrong_scope" => {}
             "missing_routing" | "missing_support" => {
                 arguments["station_settings"][if case == "missing_routing" { 1 } else { 3 }]["key"] =
                     "UNSUPPLIED".into();
@@ -5844,7 +5902,15 @@ async fn compose_bluetooth_requires_current_templates_station_settings_and_scope
             }
             _ => unreachable!(),
         }
-        let report = compose_report_with_snapshot(arguments.clone(), snapshot).await?;
+        let report = if case == "wrong_scope" {
+            let mut request: script_audit_mcp::bundle::compose::ComposeBundleRequest =
+                serde_json::from_value(arguments.clone())
+                    .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+            request.comparison.bundle.device_scope = Some("OTHER-STATION".into());
+            compose_typed_report(request, snapshot).await?
+        } else {
+            compose_report_with_snapshot(arguments.clone(), snapshot).await?
+        };
         let main = report["draft_files"][0]["text"].as_str().unwrap_or("");
         assert!(!main.contains("[BT_DRAFT_6]"), "{case}");
         assert!(!main.contains("never-insert"));
@@ -6927,9 +6993,8 @@ async fn compose_literal_credentials_preserve_hashes_and_invalid_precedence() ->
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn compose_sensitive_values_do_not_rewrite_template_evidence() -> Result<()> {
+async fn compose_preserves_template_evidence() -> Result<()> {
     let mut arguments = reviewed_composition_arguments().await?;
-    arguments["comparison"]["bundle"]["sensitive_values"] = serde_json::json!(["s", "D"]);
     arguments["template_pack"]["corrections"][0]["evidence"] = "s".into();
     let report = compose_report(arguments).await?;
     assert_eq!(
@@ -7068,8 +7133,6 @@ async fn compose_review_expanded_row_budget_preserves_available_base() -> Result
 #[tokio::test]
 async fn compose_large_review_evidence_returns_unchanged_within_bounds() -> Result<()> {
     let mut arguments = reviewed_composition_arguments().await?;
-    arguments["comparison"]["bundle"]["sensitive_values"] =
-        serde_json::json!(["s", "D", "E", "R", "A", "C", "T", "[", "]"]);
     arguments["template_pack"]["corrections"][0]["evidence"] = "s".repeat(800_000).into();
     let report = compose_report(arguments).await?;
     let evidence = report["template_provenance"]["corrections"][0]["evidence"]
@@ -8599,7 +8662,6 @@ async fn plan_never_matches_unaudited_or_invalid_execution() -> Result<()> {
 async fn plan_preserves_literal_values_in_review_evidence() -> Result<()> {
     use serde_json::json;
     let mut arguments = tx_conflict_arguments();
-    arguments["bundle"]["sensitive_values"] = json!(["fixture-secret", "OFDM6"]);
     arguments["plan"]["station"] = json!("fixture-secret station");
     arguments["plan"]["requirements"][0]["provenance"][0]["excerpt"] =
         json!("fixture-secret supplied note");
@@ -9177,7 +9239,6 @@ async fn plan_review_unresolved_row_can_complete_split_chain_coverage() -> Resul
     assert_eq!(report["coverage"][0]["status"], "conflicting");
     assert_eq!(report["status"], "invalid");
     let mut literal_rate = args.clone();
-    literal_rate["bundle"]["sensitive_values"] = json!(["MCS7"]);
     replace_plan_script(
         &mut literal_rate,
         maybe,
@@ -9201,7 +9262,6 @@ async fn plan_review_unresolved_row_can_complete_split_chain_coverage() -> Resul
             .replace("FREQ=6115", &format!("FREQ={frequency}"))
             .replace("EVM=-35dB", "EVM=<-35dB");
         if different_rate {
-            alternate["bundle"]["sensitive_values"] = json!(["MCS7"]);
             alternate_row = alternate_row.replace("DATA_RATE=OFDM6", "DATA_RATE=MCS7");
         }
         replace_plan_script(&mut alternate, maybe, &alternate_row);
@@ -9564,7 +9624,6 @@ async fn bundle_diagnostics_include_exact_unredacted_source_lines_on_request() -
         .as_array_mut()
         .ok_or_else(|| script_audit_mcp::Error::Knowledge("fixture files missing".into()))?
         .push(serde_json::json!({"name": "MACRO_LIST.ini", "text": macro_text}));
-    arguments["sensitive_values"] = serde_json::json!(["fixture-value"]);
     arguments["runtime_bindings"] = serde_json::json!([
         {"reference": "*E:Label-ISN#", "value": "fixture-value"}
     ]);
@@ -9639,9 +9698,9 @@ async fn bundle_catalog_reports_the_input_field_to_fix() -> Result<()> {
         let text = format!(
             "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"{device}|{function}|host|NULL|100|QUIT|FAIL\"\n"
         );
-        let mut arguments = bundle_arguments(&text);
-        arguments["device_scope"] = serde_json::json!(scope);
-        let report = bundle_report(arguments).await?;
+        let mut request = typed_bundle(bundle_arguments(&text))?;
+        request.device_scope = scope.map(str::to_owned);
+        let report = typed_bundle_report(request, fixture_snapshot()).await?;
         assert_eq!(report["status"], "invalid", "{report}");
         let issue = report["diagnostics"]
             .as_array()
@@ -9666,14 +9725,28 @@ async fn bundle_report_with_snapshot(
     arguments: serde_json::Value,
     snapshot: Snapshot,
 ) -> Result<serde_json::Value> {
+    typed_bundle_report(typed_bundle(arguments)?, snapshot).await
+}
+
+#[cfg(feature = "mcp")]
+fn typed_bundle(
+    arguments: serde_json::Value,
+) -> Result<script_audit_mcp::bundle::ValidateBundleRequest> {
+    serde_json::from_value(arguments)
+        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))
+}
+
+#[cfg(feature = "mcp")]
+async fn typed_bundle_report(
+    request: script_audit_mcp::bundle::ValidateBundleRequest,
+    snapshot: Snapshot,
+) -> Result<serde_json::Value> {
     struct SnapshotCatalog(Snapshot);
     impl script_audit_mcp::Catalog for SnapshotCatalog {
         fn snapshot(&self) -> Result<Snapshot> {
             Ok(self.0.clone())
         }
     }
-    let request = serde_json::from_value(arguments)
-        .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
     let result =
         script_audit_mcp::mcp::McpServer::new(std::sync::Arc::new(SnapshotCatalog(snapshot)))
             .validate_ini_bundle(rmcp::handler::server::wrapper::Parameters(request))
@@ -10094,9 +10167,8 @@ async fn bundle_provenance_tracks_incomplete_reference() -> Result<()> {
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn bundle_provenance_preserves_supplied_and_resolved_values() -> Result<()> {
-    let mut arguments = context_macro_arguments()?;
-    arguments["sensitive_values"] = serde_json::json!(["18dBm", "TX_MULTI_VERIFICATION"]);
-    let report = bundle_report_with_snapshot(arguments, fixture_snapshot()).await?;
+    let report =
+        bundle_report_with_snapshot(context_macro_arguments()?, fixture_snapshot()).await?;
     let execution = serde_json::to_string(&report["execution"])
         .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
     assert!(!execution.contains("[REDACTED]"), "{execution}");
@@ -10156,9 +10228,9 @@ async fn bundle_catalog_keeps_function_identity_scope_overrides_and_global_fallb
         let text = format!(
             "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nA=\"{device}|TX_MULTI_VERIFICATION|ANT={ant}|POWER=5dB|0|QUIT|FAIL\"\n"
         );
-        let mut arguments = bundle_arguments(&text);
-        arguments["device_scope"] = serde_json::json!(scope);
-        let report = bundle_report_with_snapshot(arguments, snapshot.clone()).await?;
+        let mut request = typed_bundle(bundle_arguments(&text))?;
+        request.device_scope = scope.map(str::to_owned);
+        let report = typed_bundle_report(request, snapshot.clone()).await?;
         assert_eq!(report["layers"]["catalog"], expected, "{report}");
         assert_eq!(report["script_sections"][0]["rows"][0]["device"], device);
     }
@@ -11318,9 +11390,19 @@ async fn bundle_dut_slot_resolves_only_the_selected_settings() -> Result<()> {
                     && issue["field"] == "parameters"))
     );
 
+    for (key, value) in [
+        ("dut_slot", serde_json::json!(1)),
+        ("device_scope", serde_json::json!("SSH")),
+        ("sensitive_values", serde_json::json!([])),
+    ] {
+        let mut legacy = arguments.clone();
+        legacy[key] = value;
+        assert!(typed_bundle(legacy).is_err(), "accepted legacy {key}");
+    }
+    let mut request = typed_bundle(arguments.clone())?;
     for (slot, channel, criteria) in [(1, "6115", "Channel=6115"), (2, "6275", "Channel=6275")] {
-        arguments["dut_slot"] = slot.into();
-        let report = bundle_report(arguments.clone()).await?;
+        request.dut_slot = Some(slot);
+        let report = typed_bundle_report(request.clone(), fixture_snapshot()).await?;
         assert_eq!(report["layers"]["references"], "valid", "{report}");
         assert_eq!(report["execution"][0]["parameters"], channel);
         assert_eq!(report["execution"][0]["criteria"], criteria);
@@ -11331,8 +11413,8 @@ async fn bundle_dut_slot_resolves_only_the_selected_settings() -> Result<()> {
         (3, "REFERENCE_KEY_MISSING"),
         (4, "REFERENCE_SECTION_MISSING"),
     ] {
-        arguments["dut_slot"] = slot.into();
-        let report = bundle_report(arguments.clone()).await?;
+        request.dut_slot = Some(slot);
+        let report = typed_bundle_report(request.clone(), fixture_snapshot()).await?;
         assert_eq!(report["layers"]["references"], "invalid", "{report}");
         assert!(report["diagnostics"].as_array().is_some_and(|issues| {
             issues
@@ -11342,15 +11424,11 @@ async fn bundle_dut_slot_resolves_only_the_selected_settings() -> Result<()> {
     }
 
     arguments["files"][1]["text"] = "[Setting]\nChannel=2412\n".into();
-    arguments["dut_slot"] = serde_json::Value::Null;
-    let report = bundle_report(arguments.clone()).await?;
+    let report = bundle_report(arguments).await?;
     assert_eq!(report["layers"]["references"], "valid", "{report}");
     assert_eq!(report["execution"][0]["parameters"], "2412");
 
-    arguments["dut_slot"] = 0.into();
-    let request: script_audit_mcp::bundle::ValidateBundleRequest =
-        serde_json::from_value(arguments)
-            .map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?;
+    request.dut_slot = Some(0);
     assert!(matches!(request.check_bounds(),
         Err(script_audit_mcp::Error::InvalidInput { field, .. }) if field == "dut_slot"
     ));

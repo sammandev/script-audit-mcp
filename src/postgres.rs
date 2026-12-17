@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::{
     Catalog, Error, Result,
+    discovery::{FunctionDirectory, FunctionDirectoryEntry},
     model::{
         AuditedGrammar, Definition, Example, Function, Link, OwnedDefinition, ScriptKeyAudit,
         Snapshot,
@@ -193,6 +194,51 @@ impl Catalog for PostgresCatalog {
 
     fn device_snapshot(&self, device: &str) -> Result<Snapshot> {
         self.read_device(device, Examples::Skip)
+    }
+
+    fn function_directory(&self, device: &str, limit: Option<u32>) -> Result<FunctionDirectory> {
+        let (source, interface) = crate::device_target(device)?;
+        let mut connection = self.checkout()?;
+        let (mut transaction, contract) = read_only(&mut connection)?;
+        let prefix = if contract.mcp_v1 { "mcp_v1_" } else { "" };
+        let entries = rows(
+            &mut transaction,
+            &format!(
+                r#"SELECT interface, name, description FROM {prefix}functions
+                WHERE source = $1 AND upper(interface COLLATE "C") = $2"#
+            ),
+            &[&source, &interface.to_ascii_uppercase()],
+            |row| {
+                Ok((
+                    row.try_get("interface")?,
+                    FunctionDirectoryEntry {
+                        function_name: row.try_get("name")?,
+                        function_description: row.try_get("description")?,
+                    },
+                ))
+            },
+        )?;
+        let mut directory = FunctionDirectory::from_rows(device, source, entries, limit)?;
+        let readable: bool = transaction
+            .query_one(
+                "SELECT COALESCE(has_table_privilege(to_regclass('mcp_v1_device_metadata'), 'SELECT'), FALSE)",
+                &[],
+            )?
+            .try_get(0)?;
+        if readable {
+            directory.device_description = transaction
+                .query_opt(
+                    r#"SELECT description FROM mcp_v1_device_metadata
+                       WHERE source = $1 AND upper(interface COLLATE "C") = $2
+                       ORDER BY interface COLLATE "C" LIMIT 1"#,
+                    &[&source, &interface.to_ascii_uppercase()],
+                )?
+                .map(|row| row.try_get::<_, Option<String>>(0))
+                .transpose()?
+                .flatten();
+        }
+        transaction.commit()?;
+        Ok(directory)
     }
 
     fn device_snapshot_with_examples(&self, device: &str) -> Result<Snapshot> {
@@ -1059,18 +1105,32 @@ mod tests {
         let mut connection = fixture.catalog.connect()?;
         let server = McpServer::new(std::sync::Arc::new(fixture.catalog.clone()));
         let runtime = tokio::runtime::Runtime::new()?;
-        let full = crate::Engine::new(fixture.catalog.snapshot()?);
-        let original =
-            serde_json::to_value(full.list_function_rows(&ListFunctionsRequest::default())?)
-                .map_err(|error| Error::Knowledge(error.to_string()))?;
-        assert_eq!(original["functions"][0]["name"], "SENDSTR");
-
         connection.batch_execute("ALTER TABLE examples RENAME TO examples_data")?;
         let listing = runtime
-            .block_on(server.list_functions(Parameters(ListFunctionsRequest::default())))
+            .block_on(server.list_functions(Parameters(ListFunctionsRequest {
+                device_name: "SSH".into(),
+                limit: None,
+            })))
             .map_err(|error| Error::Knowledge(error.to_string()))?;
         assert_ne!(listing.is_error, Some(true), "{listing:?}");
-        assert_eq!(listing.structured_content, Some(original));
+        let listing = listing.structured_content.unwrap_or_default();
+        assert_eq!(listing["device_name"], "SSH");
+        assert_eq!(listing["functions"][0]["function_name"], "SENDSTR");
+        assert!(listing["device_description"].is_null());
+
+        connection.batch_execute(
+            "CREATE VIEW mcp_v1_device_metadata AS
+             SELECT * FROM (VALUES ('ssh'::text, 'DLL'::text, 'Wrong source'::text),
+               ('ssh', 'BUILT-IN', 'Remote shell')) AS metadata(interface, source, description)",
+        )?;
+        assert_eq!(
+            fixture
+                .catalog
+                .function_directory("SSH", None)?
+                .device_description
+                .as_deref(),
+            Some("Remote shell")
+        );
 
         connection.batch_execute("ALTER TABLE examples_data RENAME TO examples")?;
         let point = runtime
@@ -2169,8 +2229,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "mcp")]
     #[ignore = "run via deploy/mcp-parity.py against a disposable test database"]
-    fn postgres_readiness_matches_mcp_list_functions() -> Result<()> {
+    fn postgres_readiness_matches_mcp_function_readiness() -> Result<()> {
+        use crate::mcp::{GetFunctionReadinessRequest, McpServer};
+        use rmcp::handler::server::wrapper::Parameters;
+
         let binary = env::var_os("WEB_API_BINARY").ok_or_else(|| Error::InvalidInput {
             field: "WEB_API_BINARY".into(),
             message: "run this test through deploy/mcp-parity.py".into(),
@@ -2250,27 +2314,58 @@ mod tests {
             Some("<tx-alt>")
         );
         let revision_before = engine.catalog_info()?.revision;
-        let mcp_functions = engine.list_functions(None)?;
-        let mcp_support = mcp_functions
-            .into_iter()
-            .map(|function| {
-                (
-                    (function.source, function.interface, function.name),
-                    function.composition_supported,
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(web_status.len(), mcp_support.len());
-        for (key, status) in &web_status {
-            let supported = mcp_support
-                .get(key)
-                .ok_or_else(|| Error::Knowledge(format!("MCP is missing Function {key:?}")))?;
-            assert_eq!(
-                status == "ready",
-                *supported,
-                "readiness mismatch for {key:?}: web status {status}"
-            );
+        connection.batch_execute(
+            "INSERT INTO devices (name, source, description, created_at, updated_at)
+             VALUES ('WIFI_TEST', 'DLL', 'Fixture radio', 'fixture', 'fixture'),
+                    ('IOT', 'DLL', NULL, 'fixture', 'fixture')
+             ON CONFLICT (name) DO UPDATE
+             SET source = EXCLUDED.source, description = EXCLUDED.description",
+        )?;
+        assert_eq!(
+            fixture
+                .catalog
+                .function_directory("DLLWIFI_TEST", None)?
+                .device_description
+                .as_deref(),
+            Some("Fixture radio")
+        );
+        assert!(
+            fixture
+                .catalog
+                .function_directory("DLLIOT", None)?
+                .device_description
+                .is_none()
+        );
+        let server = McpServer::new(std::sync::Arc::new(fixture.catalog.clone()));
+        let runtime = tokio::runtime::Runtime::new()?;
+        let mut mcp_count = 0;
+        for (source, interface) in fixture.catalog.interfaces()? {
+            let device = crate::devices::script_device(&source, &interface);
+            let directory = fixture.catalog.function_directory(&device, None)?;
+            for entry in directory.functions {
+                let key = (
+                    source.clone(),
+                    interface.clone(),
+                    entry.function_name.clone(),
+                );
+                let status = web_status
+                    .get(&key)
+                    .ok_or_else(|| Error::Knowledge(format!("web is missing Function {key:?}")))?;
+                let result = runtime
+                    .block_on(server.get_function_readiness(Parameters(
+                        GetFunctionReadinessRequest {
+                            device: device.clone(),
+                            name: entry.function_name,
+                        },
+                    )))
+                    .map_err(|error| Error::Knowledge(error.to_string()))?;
+                assert_ne!(result.is_error, Some(true), "{key:?}: {result:?}");
+                let result = result.structured_content.unwrap_or_default();
+                assert_eq!(result["status"].as_str(), Some(status.as_str()), "{key:?}");
+                mcp_count += 1;
+            }
         }
+        assert_eq!(mcp_count, web_status.len());
         assert_eq!(
             web_status.get(&(
                 "DLL".to_string(),

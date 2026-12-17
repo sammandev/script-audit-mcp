@@ -145,7 +145,8 @@ impl Default for CriteriaInput {
 pub struct ComposeRequest {
     pub device: String,
     pub function: String,
-    #[serde(default)]
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
     pub device_scope: Option<String>,
     #[serde(default)]
     pub params: BTreeMap<String, Value>,

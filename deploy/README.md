@@ -400,7 +400,7 @@ bash deploy/debug.sh '30 minutes ago'
 bash deploy/mcp-smoke.sh
 
 # Optional operator-approved tool call; use arguments from its current schema.
-bash deploy/mcp-smoke.sh --tool list_functions --arguments '{}'
+bash deploy/mcp-smoke.sh --tool list_functions --arguments '{"device_name":"SSH"}'
 
 # Roll back only the binary; use the EXACT path printed by update.sh.
 bash deploy/rollback.sh /opt/script-audit-mcp/backups/REPLACE_WITH_EXACT_BACKUP_DIRECTORY
@@ -410,6 +410,13 @@ Rollback requires typing `ROLLBACK`, backs up the current installation first,
 and restarts MCP. It never selects a backup automatically. Older dated backups
 from the manual procedure are also accepted. Review the selected backup's
 release provenance before restoring it.
+
+For the compact Function directory release, apply web migration 0023 first and
+grant `SELECT` on `mcp_v1_device_metadata` to `script_audit_mcp` on the approved
+database host. Then run the disposable PostgreSQL parity gate with that web
+checkout before releasing the MCP binary. The previous binary can keep using
+its existing views; on rollback, restore its matching client payloads and leave
+the additive metadata view in place.
 
 Requirements: Bash, the approved Rust toolchain, sudo, systemd, Nginx, curl,
 Python 3.10 or newer, and standard Ubuntu utilities (`flock`, `ss`, `awk`,

@@ -77,7 +77,7 @@ pub(super) fn templates() -> Vec<ResourceTemplate> {
             "catalog://devices/{device}/functions",
             "device-functions",
             "Script Device Functions",
-            "Every Function on a Script device with readiness. Returns the list_functions result filtered by device.",
+            "Function names and descriptions for one Script device. Returns the same directory as list_functions.",
         ),
         (
             "catalog://functions/{device}/{name}",
@@ -196,8 +196,8 @@ pub(super) async fn read(server: &McpServer, uri: &str) -> Result<ReadResourceRe
         Route::DeviceFunctions(device) => {
             server
                 .list_functions(Parameters(ListFunctionsRequest {
-                    device: Some(device),
-                    ..ListFunctionsRequest::default()
+                    device_name: device,
+                    limit: None,
                 }))
                 .await?
         }

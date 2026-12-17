@@ -28,11 +28,11 @@ Vocabulary:
 
 Recommended order:
 1. Use `catalog_info` for the contract and cache revision. Use `list_devices` and `get_device` to find a Script device.
-2. `list_functions`, `search_catalog`, or `get_function_readiness` to choose a ready Function.
-3. Use `get_function` (or `list_function_fields`, `get_definition`) for parameters, criteria, and Examples. Use `list_examples` for broader paged example searches.
+2. Use `list_functions` with `device_name`, or `search_catalog`, to find a Function. Check it with `get_function_readiness` before composing.
+3. Use `get_function` with `device_name` and `function_name` for parameters, criteria, and Examples, or use `list_function_fields` and `get_definition` for field lookups. Use `list_examples` for broader example searches.
 4. Use `compose_line` to build a line, then `validate_line` to check it. Set `include_fields` to true when annotated field details are needed. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview. For INI files use `validate_ini_bundle`, `compose_ini_bundle`, and `compare_plan_to_bundle`.
 
-Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log. `search_troubleshooting` finds them by device, function, category, project, or text (`list_troubleshooting_facets` lists the keys). `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it. When no guide matches, say so instead of guessing a root cause.
+Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log. `search_troubleshooting` finds them by device, function, project, or text (`list_troubleshooting_facets` lists the available tags). `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it. When no guide matches, say so instead of guessing a root cause.
 
 Resources: read `docs://script-grammar`, `docs://script-devices`, and `docs://ini-bundle-dialects` for the line and bundle rules. `catalog://` resources (see resources/templates/list) return the same JSON as the matching discovery tools.
 
@@ -123,7 +123,14 @@ impl ServerHandler for McpServer {
 mod prompts;
 mod resources;
 
-pub use crate::discovery::FunctionQuery as ListFunctionsRequest;
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListFunctionsRequest {
+    /// Script device token; an unambiguous Interface name is also accepted.
+    pub device_name: String,
+    /// Maximum Functions to return (1-500). Omit for all Functions on the device.
+    pub limit: Option<u32>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +139,8 @@ pub struct ListFunctionFieldsRequest {
     pub device: String,
     /// One Function name; omit to list every Function on the device.
     pub function: Option<String>,
+    #[serde(skip)]
+    #[schemars(skip)]
     pub device_scope: Option<String>,
 }
 
@@ -142,7 +151,8 @@ pub struct DefinitionRequest {
     pub kind: crate::discovery::FieldKind,
     /// Field name, matched case-insensitively.
     pub name: String,
-    /// Device scope; omit to include every scoped variant.
+    #[serde(skip)]
+    #[schemars(skip)]
     pub device_scope: Option<String>,
 }
 
@@ -156,15 +166,28 @@ pub struct GetDeviceRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetFunctionRequest {
+    #[serde(rename = "device_name")]
+    pub device: String,
+    #[serde(rename = "function_name")]
+    pub name: String,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub device_scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetFunctionReadinessRequest {
     pub device: String,
     pub name: String,
-    pub device_scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutofixLineRequest {
     pub line: String,
+    #[serde(skip)]
+    #[schemars(skip)]
     pub device_scope: Option<String>,
 }
 
@@ -172,6 +195,8 @@ pub struct AutofixLineRequest {
 #[serde(deny_unknown_fields)]
 pub struct ValidateLineRequest {
     pub line: String,
+    #[serde(skip)]
+    #[schemars(skip)]
     pub device_scope: Option<String>,
     /// Include catalog-linked parameter and criteria annotations in the report.
     #[serde(default)]
@@ -283,44 +308,32 @@ impl McpServer {
 
     #[tool(
         title = "List Functions",
-        output_schema = device_output_schema::<crate::discovery::FunctionPage>(),
-        description = "List catalog Functions with Script device, readiness (ready, bundle_ready, not_ready), conventions, categories, and composition support. Optional AND filters: device (a Script device token, not a Device scope), category, execution_phase, composable_only. Page with limit and the returned next_cursor. Select row keys with fields.",
+        output_schema = output_schema::<crate::discovery::FunctionDirectory>(),
+        description = "List Function names and descriptions for one Script device, in alphabetical order. Omit limit to return all Functions. Use get_function for details or get_function_readiness to check composition support.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_functions(
         &self,
         Parameters(query): Parameters<ListFunctionsRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
-        let preflight = ListFunctionsRequest {
-            device: None,
-            ..query.clone()
-        };
-        if let Err(error) = Engine::new(Snapshot::default()).list_function_rows(&preflight) {
-            return Ok(domain_error(error));
+        if query.limit.is_some_and(|limit| !(1..=500).contains(&limit)) {
+            return Ok(domain_error(Error::InvalidInput {
+                field: "limit".into(),
+                message: "expected a limit between 1 and 500".into(),
+            }));
         }
-        match query.device.clone() {
-            Some(device) => {
-                self.invoke_device(
-                    device,
-                    Alias::Accept,
-                    |catalog, device| catalog.device_snapshot(device),
-                    move |engine, device| {
-                        engine.list_function_rows(&ListFunctionsRequest {
-                            device: Some(device.into()),
-                            ..query
-                        })
-                    },
-                )
-                .await
+        self.invoke_catalog(move |catalog| {
+            crate::device_target(&query.device_name)?;
+            match catalog.function_directory(&query.device_name, query.limit) {
+                Err(Error::UnknownDevice { .. }) => {
+                    let matched =
+                        crate::devices::resolve(&query.device_name, &catalog.interfaces()?)?;
+                    catalog.function_directory(&matched.script_device, query.limit)
+                }
+                result => result,
             }
-            None => {
-                self.invoke_on(
-                    |catalog| catalog.snapshot_without_examples(),
-                    move |engine| engine.list_function_rows(&query),
-                )
-                .await
-            }
-        }
+        })
+        .await
     }
 
     #[tool(
@@ -391,7 +404,7 @@ impl McpServer {
     #[tool(
         title = "Get Definition",
         output_schema = output_schema::<crate::discovery::DefinitionLookup>(),
-        description = "Read the Global and scoped parameter or criterion definitions with a name (case-insensitive), each labelled global or scoped. A device_scope keeps Global plus that scope. Unknown names return an empty list.",
+        description = "Read the Global and scoped parameter or criterion definitions with a name (case-insensitive), each labelled global or scoped. Unknown names return an empty list.",
         annotations(read_only_hint = true)
     )]
     pub async fn get_definition(
@@ -452,7 +465,7 @@ impl McpServer {
     #[tool(
         title = "Search Troubleshooting Guides",
         output_schema = output_schema::<crate::troubleshooting::SearchPage>(),
-        description = "Find engineer-written troubleshooting guides for DUT test failures. Optional filters: device (a Script device, Interface, or device key from list_troubleshooting_facets), function, category and project keys (see list_troubleshooting_facets), and text (every word must appear in the title, description, symptom, root cause, final solution, or notes). Guides that apply to every device are always included and marked `global`. An empty device returns only those. Returns summaries. Call get_troubleshooting_guide for the full guide. limit 1-100 (default 20). Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
+        description = "Find engineer-written troubleshooting guides for DUT test failures. Optional filters: device (a Script device, Interface, or device key from list_troubleshooting_facets), function, project key, and text (every word must appear in the title, description, symptom, root cause, final solution, or notes). Guides that apply to every device are always included and marked `global`. An empty device returns only those. Returns summaries and the total match count before limit (1-100, default 20). Call get_troubleshooting_guide for the full guide. Read-only. An empty list means no guide matches: say so instead of guessing a cause.",
         annotations(read_only_hint = true)
     )]
     pub async fn search_troubleshooting(
@@ -537,7 +550,7 @@ impl McpServer {
     #[tool(
         title = "List Troubleshooting Facets",
         output_schema = output_schema::<crate::troubleshooting::Facets>(),
-        description = "List the troubleshooting categories, projects, and devices with how many guides each has, plus the total guide count and the views contract (`v2`, or `v1` without projects and feedback counts). The device with an empty key is Global: guides that apply to every device. Use the keys as search_troubleshooting filters. Read-only.",
+        description = "List the troubleshooting categories, projects, and devices with how many guides each has, plus the total guide count and the views contract (`v2`, or `v1` without projects and feedback counts). The device with an empty key is Global: guides that apply to every device. Use device and project keys as search_troubleshooting filters. Read-only.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_troubleshooting_facets(
@@ -573,7 +586,7 @@ impl McpServer {
     #[tool(
         title = "List Examples",
         output_schema = device_output_schema::<crate::discovery::ExamplePage>(),
-        description = "List stored Examples (script and meaning), filtered by Script device, Function, and case-insensitive text over script or meaning. Pages with limit (default 50) and the returned next_cursor.",
+        description = "List stored Examples (script and meaning), filtered by Script device, Function, and case-insensitive text over script or meaning. Returns all matches unless limit (1-500) is set, plus the total match count before limit.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_examples(
@@ -637,16 +650,14 @@ impl McpServer {
     )]
     pub async fn get_function_readiness(
         &self,
-        Parameters(request): Parameters<GetFunctionRequest>,
+        Parameters(request): Parameters<GetFunctionReadinessRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
         let name = request.name.clone();
         self.invoke_device(
             request.device,
             Alias::Accept,
             move |catalog, device| catalog.function_snapshot_without_examples(device, &name),
-            move |engine, device| {
-                engine.function_readiness(device, &request.name, request.device_scope.as_deref())
-            },
+            move |engine, device| engine.function_readiness(device, &request.name, None),
         )
         .await
     }
@@ -1265,53 +1276,74 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_functions_uses_device_snapshot_only_with_a_filter()
-    -> std::result::Result<(), ErrorData> {
-        struct ScopedCatalog;
+    async fn list_functions_returns_a_device_directory()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        struct DirectoryCatalog;
 
-        impl Catalog for ScopedCatalog {
+        impl Catalog for DirectoryCatalog {
             fn snapshot(&self) -> EngineResult<Snapshot> {
-                Ok(Snapshot::default())
+                Err(Error::Knowledge(
+                    "directory must not load a snapshot".into(),
+                ))
             }
 
-            fn device_snapshot(&self, device: &str) -> EngineResult<Snapshot> {
-                assert_eq!(device, "ssh");
-                Err(Error::Knowledge("scoped catalog was loaded".into()))
+            fn function_directory(
+                &self,
+                device: &str,
+                limit: Option<u32>,
+            ) -> EngineResult<crate::discovery::FunctionDirectory> {
+                use crate::discovery::{FunctionDirectory, FunctionDirectoryEntry};
+                let entries = [
+                    ("WAITSTR", "Wait for a response"),
+                    ("CONNECT", "Open a session"),
+                ]
+                .into_iter()
+                .map(|(name, description)| {
+                    (
+                        "SSH".into(),
+                        FunctionDirectoryEntry {
+                            function_name: name.into(),
+                            function_description: description.into(),
+                        },
+                    )
+                })
+                .collect();
+                FunctionDirectory::from_rows(device, "BUILT-IN", entries, limit)
             }
         }
 
-        let server = McpServer::new(Arc::new(ScopedCatalog));
-        let broad = server
-            .list_functions(Parameters(ListFunctionsRequest::default()))
-            .await?;
-        assert_eq!(broad.structured_content, Some(json!({"functions": []})));
+        assert!(serde_json::from_value::<ListFunctionsRequest>(json!({})).is_err());
+        assert!(serde_json::from_value::<ListFunctionsRequest>(json!({"device":"SSH"})).is_err());
+        let server = McpServer::new(Arc::new(DirectoryCatalog));
         let invalid = server
-            .list_functions(Parameters(ListFunctionsRequest {
-                device: Some("ssh".into()),
-                limit: Some(0),
-                ..ListFunctionsRequest::default()
-            }))
+            .list_functions(Parameters(serde_json::from_value(json!({
+                "device_name": "SSH", "limit": 0
+            }))?))
             .await?;
         assert_eq!(
             invalid.structured_content.unwrap_or_default()["error"]["code"],
-            "invalid_input",
-            "invalid paging is rejected before the scoped read"
+            "invalid_input"
         );
-        let filtered = server
-            .list_functions(Parameters(ListFunctionsRequest {
-                device: Some("ssh".into()),
-                ..ListFunctionsRequest::default()
-            }))
-            .await?;
-        assert_eq!(filtered.is_error, Some(true));
-        assert_eq!(
-            filtered.structured_content,
-            Some(json!({"error": {
-                "code": "knowledge_error",
-                "message": Error::Knowledge("scoped catalog was loaded".into()).to_string(),
-                "diagnostics": []
-            }})),
-        );
+
+        let expected_rows = [
+            json!({"function_name":"CONNECT", "function_description":"Open a session"}),
+            json!({"function_name":"WAITSTR", "function_description":"Wait for a response"}),
+        ];
+        for (request, count) in [
+            (json!({"device_name":"ssh"}), 2),
+            (json!({"device_name":"ssh", "limit":1}), 1),
+        ] {
+            let result = server
+                .list_functions(Parameters(serde_json::from_value(request)?))
+                .await?;
+            assert_eq!(
+                result.structured_content,
+                Some(json!({
+                    "device_name":"SSH", "source":"BUILT-IN", "device_description":null,
+                    "total_functions":2, "functions":expected_rows[..count],
+                }))
+            );
+        }
         Ok(())
     }
 
@@ -1335,7 +1367,10 @@ mod tests {
         let broad = server
             .list_examples(Parameters(crate::discovery::ExampleQuery::default()))
             .await?;
-        assert_eq!(broad.structured_content, Some(json!({"examples": []})));
+        assert_eq!(
+            broad.structured_content,
+            Some(json!({"examples": [], "total_matches": 0}))
+        );
         let filtered = server
             .list_examples(Parameters(crate::discovery::ExampleQuery {
                 device: Some("ssh".into()),
@@ -1463,8 +1498,8 @@ mod tests {
         let server = McpServer::new(catalog.clone());
         let list = |device: &str| {
             server.list_functions(Parameters(ListFunctionsRequest {
-                device: Some(device.into()),
-                ..ListFunctionsRequest::default()
+                device_name: device.into(),
+                limit: None,
             }))
         };
         let get = |device: &str| {
@@ -1478,25 +1513,26 @@ mod tests {
         let exact = list("SSH").await?;
         assert_ne!(exact.is_error, Some(true), "{exact:?}");
         let exact = exact.structured_content.unwrap_or_default();
-        assert_eq!(exact["script_device"], "SSH");
-        assert_eq!(exact["matched_by"], "script_device");
+        assert_eq!(exact["device_name"], "SSH");
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
 
-        for (device, canonical) in [("ssh", "SSH"), ("dllwifi_test", "DLLWIFI_TEST")] {
+        for (device, canonical) in [
+            ("ssh", "SSH"),
+            ("dllwifi_test", "DLLWIFI_TEST"),
+            ("DLLWIFI_TEST#QUICK", "DLLWIFI_TEST"),
+        ] {
             let response = list(device).await?;
             assert_ne!(response.is_error, Some(true), "{response:?}");
             let response = response.structured_content.unwrap_or_default();
-            assert_eq!(response["script_device"], canonical);
-            assert_eq!(response["matched_by"], "script_device");
+            assert_eq!(response["device_name"], canonical);
         }
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
 
         let aliased = list("wifi_test").await?;
         assert_ne!(aliased.is_error, Some(true), "{aliased:?}");
         let aliased = aliased.structured_content.unwrap_or_default();
-        assert_eq!(aliased["functions"][0]["name"], "TX");
-        assert_eq!(aliased["script_device"], "DLLWIFI_TEST");
-        assert_eq!(aliased["matched_by"], "interface");
+        assert_eq!(aliased["functions"][0]["function_name"], "TX");
+        assert_eq!(aliased["device_name"], "DLLWIFI_TEST");
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 1);
 
         let unknown = list("WIFI").await?;
@@ -1674,10 +1710,9 @@ mod tests {
         );
 
         let readiness = server
-            .get_function_readiness(Parameters(GetFunctionRequest {
+            .get_function_readiness(Parameters(GetFunctionReadinessRequest {
                 device: "wifi_test".into(),
                 name: "TX".into(),
-                device_scope: None,
             }))
             .await?;
         assert_ne!(readiness.is_error, Some(true), "{readiness:?}");
