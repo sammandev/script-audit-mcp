@@ -2231,10 +2231,7 @@ mod tests {
     #[test]
     #[cfg(feature = "mcp")]
     #[ignore = "run via deploy/mcp-parity.py against a disposable test database"]
-    fn postgres_readiness_matches_mcp_function_readiness() -> Result<()> {
-        use crate::mcp::{GetFunctionReadinessRequest, McpServer};
-        use rmcp::handler::server::wrapper::Parameters;
-
+    fn postgres_readiness_matches_engine_function_readiness() -> Result<()> {
         let binary = env::var_os("WEB_API_BINARY").ok_or_else(|| Error::InvalidInput {
             field: "WEB_API_BINARY".into(),
             message: "run this test through deploy/mcp-parity.py".into(),
@@ -2336,8 +2333,6 @@ mod tests {
                 .device_description
                 .is_none()
         );
-        let server = McpServer::new(std::sync::Arc::new(fixture.catalog.clone()));
-        let runtime = tokio::runtime::Runtime::new()?;
         let mut mcp_count = 0;
         for (source, interface) in fixture.catalog.interfaces()? {
             let device = crate::devices::script_device(&source, &interface);
@@ -2351,17 +2346,15 @@ mod tests {
                 let status = web_status
                     .get(&key)
                     .ok_or_else(|| Error::Knowledge(format!("web is missing Function {key:?}")))?;
-                let result = runtime
-                    .block_on(server.get_function_readiness(Parameters(
-                        GetFunctionReadinessRequest {
-                            device: device.clone(),
-                            name: entry.function_name,
-                        },
-                    )))
-                    .map_err(|error| Error::Knowledge(error.to_string()))?;
-                assert_ne!(result.is_error, Some(true), "{key:?}: {result:?}");
-                let result = result.structured_content.unwrap_or_default();
-                assert_eq!(result["status"].as_str(), Some(status.as_str()), "{key:?}");
+                let snapshot = fixture
+                    .catalog
+                    .function_snapshot_without_examples(&device, &entry.function_name)?;
+                let result = crate::Engine::new(snapshot).function_readiness(
+                    &device,
+                    &entry.function_name,
+                    None,
+                )?;
+                assert_eq!(serde_json::json!(result.status), status.as_str(), "{key:?}");
                 mcp_count += 1;
             }
         }

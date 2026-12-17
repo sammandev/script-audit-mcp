@@ -19,7 +19,7 @@ pub struct McpServer {
 }
 
 /// Sent in `initialize` so clients learn the domain vocabulary and tool order up front.
-pub const INSTRUCTIONS: &str = "Read-only knowledge of test-script Functions. Composes and validates Script lines and INI bundles without executing anything.
+pub const INSTRUCTIONS: &str = "Read-only knowledge of test-script Functions. Composes and validates Script lines and Test Scripts INI files without executing anything.
 
 Vocabulary:
 - Script device: the first field of a Script line, e.g. `SSH` or `DLLWIFI_TEST`. DLL Functions take a `DLL` prefix. An optional `#MODE` suffix (e.g. `DLLQSPR#QUICK`) selects an execution mode. Discovery tools also accept a bare Interface name as an alias.
@@ -28,15 +28,15 @@ Vocabulary:
 
 Recommended order:
 1. Use `catalog_info` for the contract and cache revision. Use `list_devices` and `get_device` to find a Script device.
-2. Use `list_functions` with `device_name`, or `search_catalog`, to find a Function. Check it with `get_function_readiness` before composing.
+2. Use `list_functions` with `device_name`, or `search_catalog`, to find a Function.
 3. Use `get_function` with `device_name` and `function_name` for parameters, criteria, and Examples, or use `list_function_fields` and `get_definition` for field lookups. Use `list_examples` for broader example searches.
-4. Use `compose_line` to build a line, then `validate_line` to check it. Set `include_fields` to true when annotated field details are needed. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview. For INI files use `validate_ini_bundle`, `compose_ini_bundle`, and `compare_plan_to_bundle`.
+4. Use `compose_line` to build a line, then `validate_line` to check it. Set `include_fields` to true when annotated field details are needed. For Test Scripts INI files, use `validate_ini_bundle`, `compose_ini_bundle`, or `compare_plan_to_bundle`. Explain any operation diagnostics and do not guess missing grammar or values. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview.
 
 Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log. `search_troubleshooting` finds them by device, function, project, or text (`list_troubleshooting_facets` lists the available tags). `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it. When no guide matches, say so instead of guessing a root cause.
 
-Resources: read `docs://script-grammar`, `docs://script-devices`, and `docs://ini-bundle-dialects` for the line and bundle rules. `catalog://` resources (see resources/templates/list) return the same JSON as the matching discovery tools.
+Resources: read `docs://script-grammar`, `docs://script-devices`, and `docs://ini-bundle-dialects` for Script line and Test Scripts INI rules. `catalog://` resources (see resources/templates/list) return the same JSON as the matching discovery tools.
 
-Prompts: `compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, `troubleshoot-failing-line`, and `diagnose-dut-issue` script these workflows step by step.
+Prompts: `compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `troubleshoot-failing-line`, and `diagnose-dut-issue` script these workflows step by step.
 
 Errors return `isError: true` with a structured `error.code` (e.g. `unknown_device` with `candidates`). Correct the input and retry.";
 
@@ -177,13 +177,6 @@ pub struct GetFunctionRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetFunctionReadinessRequest {
-    pub device: String,
-    pub name: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct AutofixLineRequest {
     pub line: String,
     #[serde(skip)]
@@ -309,7 +302,7 @@ impl McpServer {
     #[tool(
         title = "List Functions",
         output_schema = output_schema::<crate::discovery::FunctionDirectory>(),
-        description = "List Function names and descriptions for one Script device, in alphabetical order. Omit limit to return all Functions. Use get_function for details or get_function_readiness to check composition support.",
+        description = "List Function names and descriptions for one Script device, in alphabetical order. Omit limit to return all Functions. Use get_function for details.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_functions(
@@ -643,26 +636,6 @@ impl McpServer {
     }
 
     #[tool(
-        title = "Get Function Readiness",
-        output_schema = device_output_schema::<crate::discovery::FunctionReadiness>(),
-        description = "Explain whether a Function is ready (lines and bundles), bundle_ready (INI bundles only), or not_ready, with line and bundle issues, grammar profile, linked fields, and unaudited script keys.",
-        annotations(read_only_hint = true)
-    )]
-    pub async fn get_function_readiness(
-        &self,
-        Parameters(request): Parameters<GetFunctionReadinessRequest>,
-    ) -> std::result::Result<CallToolResult, ErrorData> {
-        let name = request.name.clone();
-        self.invoke_device(
-            request.device,
-            Alias::Accept,
-            move |catalog, device| catalog.function_snapshot_without_examples(device, &name),
-            move |engine, device| engine.function_readiness(device, &request.name, None),
-        )
-        .await
-    }
-
-    #[tool(
         title = "Compose Script Line",
         output_schema = output_schema::<crate::model::ComposeResult>(),
         description = "Compose a validated seven-field script line, or eight with an error code, using an audited profile. Pass and fail targets are required. SINGLE values are strings and MULTIPLE values are string arrays. This tool never executes scripts.",
@@ -765,9 +738,9 @@ impl McpServer {
     }
 
     #[tool(
-        title = "Validate INI Bundle",
+        title = "Validate Test Scripts INI",
         output_schema = output_schema::<rmcp::model::JsonObject>(),
-        description = "Validate supplied INI bundle text with an explicit dialect and TEST FLOW. Preserves source, reports structural and local branch defects, and identifies incomplete semantic checks. No execution or filesystem access.",
+        description = "Validate supplied Test Scripts INI files with an explicit dialect and TEST FLOW. Preserves source, reports structural and local branch defects, and identifies incomplete semantic checks. No execution or filesystem access.",
         annotations(read_only_hint = true)
     )]
     pub async fn validate_ini_bundle(
@@ -785,9 +758,9 @@ impl McpServer {
     }
 
     #[tool(
-        title = "Autofix INI Bundle",
+        title = "Autofix Test Scripts INI",
         output_schema = output_schema::<rmcp::model::JsonObject>(),
-        description = "Preview unambiguous repairs in supplied INI files, including quoting, Script device and Function typos, control-token case, branch targets, and malformed #Retry label suffixes. Then validate the resulting bundle. Never writes or executes scripts.",
+        description = "Preview unambiguous repairs in supplied Test Scripts INI files, including quoting, Script device and Function typos, control-token case, branch targets, and malformed #Retry label suffixes. Then validate the resulting files. Never writes or executes scripts.",
         annotations(read_only_hint = true)
     )]
     pub async fn autofix_ini_bundle(
@@ -805,9 +778,9 @@ impl McpServer {
     }
 
     #[tool(
-        title = "Compare Test Plan to Bundle",
+        title = "Compare Test Plan to Test Scripts INI",
         output_schema = output_schema::<rmcp::model::JsonObject>(),
-        description = "Compare reviewed sourced requirements with reachable supplied INI behavior. Reports coverage and unresolved conflicts, never certifies document interpretation or hardware execution. No filesystem writes.",
+        description = "Compare reviewed sourced requirements with reachable behavior in supplied Test Scripts INI files. Reports coverage and unresolved conflicts, never certifies document interpretation or hardware execution. No filesystem writes.",
         annotations(read_only_hint = true)
     )]
     pub async fn compare_plan_to_bundle(
@@ -826,9 +799,9 @@ impl McpServer {
     }
 
     #[tool(
-        title = "Compose INI Bundle",
+        title = "Compose Test Scripts INI",
         output_schema = output_schema::<rmcp::model::JsonObject>(),
-        description = "Compose a read-only reviewed-base INI draft from sourced requirements and approved templates. Returns exact draft/input identities, draft contents, diffs, validation, coverage, blockers and optional unauthenticated approval-claim metadata. Client human approval is required before client export. Never writes, executes or packages scripts.",
+        description = "Compose a read-only Test Scripts INI draft from reviewed base files, sourced requirements, and approved templates. Returns exact draft/input identities, draft contents, diffs, validation, coverage, blockers and optional unauthenticated approval-claim metadata. Client human approval is required before client export. Never writes, executes or packages scripts.",
         annotations(read_only_hint = true)
     )]
     pub async fn compose_ini_bundle(
@@ -1064,7 +1037,6 @@ mod tests {
                 "plan-to-bundle",
                 json!({"selected_flow": "[TEST FLOW:Normal]", "flow_variant": "normal"}),
             ),
-            ("audit-function-readiness", json!({"device": "SSH"})),
             (
                 "troubleshoot-failing-line",
                 json!({"line": "SSH|OPEN|DUT@open|NULL|1|NEXT|FAIL"}),
@@ -1708,18 +1680,6 @@ mod tests {
                 "composable_count": 0
             }]}))
         );
-
-        let readiness = server
-            .get_function_readiness(Parameters(GetFunctionReadinessRequest {
-                device: "wifi_test".into(),
-                name: "TX".into(),
-            }))
-            .await?;
-        assert_ne!(readiness.is_error, Some(true), "{readiness:?}");
-        let readiness = readiness.structured_content.unwrap_or_default();
-        assert_eq!(readiness["status"], "not_ready");
-        assert_eq!(readiness["script_device"], "DLLWIFI_TEST");
-        assert_eq!(readiness["matched_by"], "interface");
 
         let device = server
             .get_device(Parameters(GetDeviceRequest {

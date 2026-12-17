@@ -121,7 +121,7 @@ def main() -> int:
                 "cargo",
                 "test",
                 "--lib",
-                "postgres_readiness_matches_mcp_function_readiness",
+                "postgres_readiness_matches_engine_function_readiness",
                 "--",
                 "--ignored",
                 "--nocapture",

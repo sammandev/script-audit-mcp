@@ -39,7 +39,7 @@ The runner builds the web API, consumes
 `backend/tests/testdata/mcp-validation-cases.json` from the web checkout to
 compare direct-line diagnostics, applies the web migrations in a temporary
 schema, and compares every Function's web readiness with the MCP
-`get_function_readiness` status. The same run checks exact migration-0015
+internal Script Audit engine status. The same run checks exact migration-0015
 definition resolution, scoped lookup behavior, catalog revision sensitivity,
 and readiness summary key-gap fields. Cases marked `requires_bundle` stay out of
 direct-line parity and are covered by the MCP bundle regression. It requires
@@ -114,16 +114,15 @@ agent does not access Ubuntu or the production/deployment database.
 | `get_function` | `device_name`, `function_name`; returns metadata, linked definitions, patterns, examples, diagnostics |
 | `list_function_fields` | `device`, optional `function`; resolved parameters and criteria for one or every Function on a device |
 | `get_definition` / `find_functions_using` | `kind` (`parameter` or `criterion`), `name`; definitions across scopes, or the Functions that link a field |
-| `get_function_readiness` | `device`, `name`; `ready`, `bundle_ready`, or `not_ready` with unaudited keys |
 | `search_catalog` | `query`, optional `kinds`, `limit` (1-100, default 20); ranked Function and definition matches |
 | `list_examples` | Optional `device`, `function`, `query`, `limit` (1-500; omit for all); stored Examples and `total_matches` before the limit |
 | `compose_line` | `device`, `function`, `params`, `criteria`, `timeout`, `pass_path`, `fail_path`, optional `error_code`, `param_sections`, `criteria_sections` |
 | `validate_line` | `line`, optional `include_fields`; returns `valid`, `invalid`, or `incomplete`, effective segments, input/dispatch context, and diagnostics; `include_fields: true` adds device, Function, MACRO, parameter, criteria, timeout, and flow annotations |
 | `autofix_line` | `line`; previews unambiguous DLL prefix corrections and validates the resulting line |
-| `validate_ini_bundle` | `files`, `selected_flow`, `dialect`, optional `runtime_bindings` and `include_source_excerpt`; returns preserved source and layered bundle findings |
-| `autofix_ini_bundle` | Same arguments as `validate_ini_bundle`; returns original and corrected files, device changes, and bundle validation |
+| `validate_ini_bundle` | `files`, `selected_flow`, `dialect`, optional `runtime_bindings` and `include_source_excerpt`; returns preserved Test Scripts INI source and layered findings |
+| `autofix_ini_bundle` | Same arguments as `validate_ini_bundle`; returns original and corrected Test Scripts INI files, device changes, and validation findings |
 | `compare_plan_to_bundle` | `bundle` (the validation arguments), `plan`, explicit `flow_variant` (`normal` or `sampling`); returns sourced coverage, conflicts, blockers, and the shared validation report |
-| `compose_ini_bundle` | `comparison` (plan-comparison arguments), `flow_anchor`, optional `review`, `draft_approval`, `template_pack`, `procedure_templates`, `station_settings`, `report_metadata`; returns a read-only INI draft preview |
+| `compose_ini_bundle` | `comparison` (plan-comparison arguments), `flow_anchor`, optional `review`, `draft_approval`, `template_pack`, `procedure_templates`, `station_settings`, `report_metadata`; returns a read-only Test Scripts INI draft preview |
 | `search_troubleshooting` | Optional `device`, `function`, `project`, `text`, `limit` (1-100, default 20); summaries with category tags and `total_matches` before the limit. `device` also accepts device keys from `list_troubleshooting_facets`. Global guides are included for a device filter; an empty `device` returns only Global guides |
 | `match_troubleshooting_log` | `log` (up to 1,000,000 bytes), optional `line`, `device`, `function`, `project`, `limit` (1-50, default 10); guides ranked by log indicators found in the log, with `confidence` and the matched indicator lines |
 | `get_troubleshooting_guide` | `id`; the full guide with symptom, root cause, final solution, log indicators, notes, ordered steps with validated script snippets, and related guides |
@@ -131,7 +130,7 @@ agent does not access Ubuntu or the production/deployment database.
 
 Every tool declares a `title`, `read_only_hint`, and an `outputSchema` that its `structuredContent` satisfies. `initialize` returns server `instructions` describing the discovery workflow.
 
-For MCP Inspector, use `{"device_name":"SSH"}` with `list_functions` and `{"device_name":"SSH","function_name":"WAITSTR"}` with `get_function`. For readiness, use `{"device":"SSH","name":"WAITSTR"}` with `get_function_readiness`. Refresh the tool list after switching server releases; older payloads are rejected rather than silently reinterpreted.
+For MCP Inspector, use `{"device_name":"SSH"}` with `list_functions` and `{"device_name":"SSH","function_name":"WAITSTR"}` with `get_function`. Go directly from Function details to compose or validate. Those tools report missing fields, unsupported grammar, and other blockers for the operation you requested. Refresh the tool list after switching server releases.
 
 Prompt and resource listings and resource reads include private, zero-lifetime cache hints, as required by MCP protocol version `2026-07-28`. Clients respecting these hints do not reuse cached catalog-backed resources.
 
@@ -185,7 +184,7 @@ Catalog resources are `application/json`; segments are percent-decoded. Unknown 
 
 ### Prompts
 
-`compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `audit-function-readiness`, `troubleshoot-failing-line`, and `diagnose-dut-issue` render one user message naming the tools to call in order. Required arguments, unknown arguments, and enumerated choices (`dialect`: `standard`/`checker_legacy`; `flow_variant`: `normal`/`sampling`) are enforced with `-32602`.
+`compose-test-step`, `explain-script-line`, `review-ini-bundle`, `plan-to-bundle`, `troubleshoot-failing-line`, and `diagnose-dut-issue` render one user message naming the tools to call in order. Required arguments, unknown arguments, and enumerated choices (`dialect`: `standard`/`checker_legacy`; `flow_variant`: `normal`/`sampling`) are enforced with `-32602`.
 
 `device` (or `device_name` for `list_functions` and `get_function`) is the script dispatch token, such as `SSH` or `DLLWIFI_TEST`. Discovery tools accept unambiguous Interface aliases such as `WIFI_TEST` (ADR 0009); `compose_line` requires the exact Script device. DLL mode suffixes `#QUICK` and `#PROXY` select an execution mode, but the directory reports the base device. The resolved Interface determines Device scope; matching scope overrides Global links by name. On catalogs exposing web migration 0015's `mcp_v2_function_parameters` and `mcp_v2_function_criteria` views, linked definitions resolve to the exact row owned by the selected Function. On older catalogs, definitions resolve at the link's own scope, then Global. Unrelated scopes are excluded.
 
@@ -224,7 +223,7 @@ Other functions remain discoverable and return explicit unsupported diagnostics.
 
 ### Database-driven grammar (ADR-0006)
 
-When the catalog exposes the web project's `mcp_v1_*` views (web migration 0008, web ADR-0012), the grammar profiles and script-key allowlists above come from the database instead of the built-in lists: `mcp_v1_functions.grammar_encoding`/`grammar_scope` select the profile (raw needs convention 1, named needs convention 2; scope `line` enables lines and bundles, `bundle` enables INI bundles only), and `mcp_v1_script_key_audits` lists the audited named keys. A catalog row with no grammar is unsupported even if it matches a built-in profile. Migration 0008 seeds exactly the built-in profiles, so behavior is unchanged until reviewers audit more functions in the web app's **MCP readiness** tab. Catalogs without the views keep the built-in profiles.
+When the catalog exposes the web project's `mcp_v1_*` views (web migration 0008, web ADR-0012), the grammar profiles and script-key allowlists above come from the database instead of the built-in lists: `mcp_v1_functions.grammar_encoding`/`grammar_scope` select the profile (raw needs convention 1, named needs convention 2; scope `line` supports standalone lines and Test Scripts INI, while `bundle` supports Test Scripts INI only), and `mcp_v1_script_key_audits` lists the audited named keys. A catalog row with no grammar is unsupported even if it matches a built-in profile. Migration 0008 seeds the built-in profiles. Catalogs without the views keep the built-in profiles.
 
 When the catalog also exposes web migration 0015's `mcp_v2_function_parameters` and `mcp_v2_function_criteria` views, the PostgreSQL reader carries those exact per-Function definition rows alongside the compatibility-shaped v1 rows. When the selected link belongs to the Function's own Interface, schema resolution prefers the row owned by that `(source, interface, name)` Function, so two Functions on the same Device may intentionally use different patterns, allowed values, cardinality, or defaults for the same field name. The v1 rows still drive definition discovery and older catalogs; exact v2 rows are included in the `catalog_info` content-hash revision because they affect composition. Catalogs without the v2 views keep the legacy scope-then-Global definition resolution.
 
@@ -238,14 +237,14 @@ Domain failures are MCP tool errors with structured `error.code`, `error.message
 
 ## Checker Library Integration
 
-INI bundle authoring ticket 01 supplies a pinned, portable checker dependency.
+Test Scripts INI authoring uses a pinned, portable checker dependency.
 Its content-only API takes supplied logical names and text with an explicit flow;
 it never discovers ambient files or opens runtime paths. Consumers read structured
 findings and preserved source text. See the [snapshot contract and limitations](vendor/script-checker-0.1.0/README.md).
 Tickets 02-04 add bundle validation while the five original tools retain their
 contracts. No database schema or connection policy changes are needed.
 
-## Bundle Validation
+## Test Scripts INI Validation
 
 Call `validate_ini_bundle` with supplied contents, never server filesystem paths:
 
@@ -263,7 +262,7 @@ Call `validate_ini_bundle` with supplied contents, never server filesystem paths
 }
 ```
 
-`MAIN_FLOW.ini` is required. Supply `MACRO_LIST.ini` to inspect macro targets;
+The main flow file (`MAIN_FLOW.ini`) is required. Supply `MACRO_LIST.ini` to inspect macro targets;
 other logical files are optional during partial validation. Names are unique
 case-insensitively and contain only ASCII letters, digits, `_`, `-`, or `.`.
 Paths and URLs are rejected. References in supplied text never trigger filesystem
@@ -331,7 +330,7 @@ raw SSH payloads retain literal `&` and `=` characters.
 Three corpus-backed bundle profiles exercise independent PARAM and CRITERIA
 encoding, per-row variants, and mode-specific selection: `TEST PROGRAM|CMD_PING`,
 `IPLAS|WRITE_DATA`, and `DLLOSP#PROXY|VERIFICATION_TX_POWER`. See the
-[INI bundle dialects](resources/docs/ini-bundle-dialects.md) for their exact
+[Test Scripts INI dialects](resources/docs/ini-bundle-dialects.md) for their exact
 scope and unchecked diagnostics. They do not enable new composition profiles.
 
 Unknown or ambiguous Functions and missing required inputs are errors. Orphan

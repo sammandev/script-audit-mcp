@@ -13,7 +13,7 @@ from typing import Any
 EXPECTED_TOOLS = {
     "catalog_info", "list_devices", "get_device", "list_function_fields",
     "get_definition", "find_functions_using", "search_catalog", "list_examples",
-    "list_functions", "get_function", "get_function_readiness",
+    "list_functions", "get_function",
     "compose_line", "validate_line", "validate_ini_bundle",
     "autofix_line", "autofix_ini_bundle",
     "compare_plan_to_bundle", "compose_ini_bundle",

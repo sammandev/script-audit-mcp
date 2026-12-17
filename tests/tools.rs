@@ -2853,7 +2853,7 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
     let failed = |error: rmcp::ErrorData| script_audit_mcp::Error::Knowledge(error.to_string());
 
     let tools = McpServer::tool_router().list_all();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 21);
     let mut schemas = BTreeMap::new();
     for tool in &tools {
         assert!(
@@ -2872,7 +2872,6 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
     }
 
     let server = McpServer::new(std::sync::Arc::new(MemoryCatalog));
-    let wifi = || json!({"device": "DLLWIFI_TEST", "name": "TX_MULTI_VERIFICATION"});
     let results = vec![
         ("catalog_info", server.catalog_info().await),
         ("list_devices", server.list_devices().await),
@@ -2885,10 +2884,6 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
         (
             "get_device",
             server.get_device(args(json!({"device": "WIFI"}))?).await,
-        ),
-        (
-            "get_function_readiness",
-            server.get_function_readiness(args(wifi())?).await,
         ),
         ("get_function", server.get_function(args(json!({
             "device_name": "DLLWIFI_TEST", "function_name": "TX_MULTI_VERIFICATION"
@@ -3717,7 +3712,6 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             "explain-script-line",
             "review-ini-bundle",
             "plan-to-bundle",
-            "audit-function-readiness",
             "troubleshoot-failing-line",
             "diagnose-dut-issue"
         ]
@@ -3888,8 +3882,18 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
         let listed = receive(&mut input).await?;
         let tools = listed["result"]["tools"].as_array()
             .ok_or_else(|| script_audit_mcp::Error::Knowledge("missing tool discovery result".into()))?;
-        assert_eq!(tools.len(), 22);
-        for name in ["catalog_info", "list_devices", "get_device", "list_function_fields", "get_definition", "find_functions_using", "search_catalog", "list_examples", "list_functions", "get_function", "get_function_readiness", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle", "search_troubleshooting", "match_troubleshooting_log", "get_troubleshooting_guide", "list_troubleshooting_facets"] {
+        assert!(tools.iter().all(|tool| tool["name"] != "get_function_readiness"),
+            "readiness must not be a separate public tool");
+        assert!(!instructions.contains("get_function_readiness"));
+        assert!(instructions.contains("Test Scripts INI"));
+        for name in ["validate_ini_bundle", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("missing retained tool {name}"));
+            assert!(tool["title"].as_str().is_some_and(|title| title.contains("Test Scripts INI")),
+                "unexpected title for {name}: {}", tool["title"]);
+        }
+        assert_eq!(tools.len(), 21);
+        for name in ["catalog_info", "list_devices", "get_device", "list_function_fields", "get_definition", "find_functions_using", "search_catalog", "list_examples", "list_functions", "get_function", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle", "search_troubleshooting", "match_troubleshooting_log", "get_troubleshooting_guide", "list_troubleshooting_facets"] {
             assert!(tools.iter().any(|tool| tool["name"] == name && tool["annotations"]["readOnlyHint"] == true));
         }
         for removed in ["parse_line", "suggest_criteria"] {

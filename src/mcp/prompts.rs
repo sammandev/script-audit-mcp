@@ -31,7 +31,7 @@ const SELECTED_FLOW: (&str, &str, bool) = (
     true,
 );
 
-const SPECS: [Spec; 7] = [
+const SPECS: &[Spec] = &[
     Spec {
         name: "compose-test-step",
         title: "Compose a Test Step",
@@ -59,13 +59,13 @@ const SPECS: [Spec; 7] = [
     },
     Spec {
         name: "review-ini-bundle",
-        title: "Review an INI Bundle",
-        description: "Validate supplied INI bundle files for one flow and explain every finding by layer.",
+        title: "Review Test Scripts INI",
+        description: "Validate supplied Test Scripts INI files for one flow and explain every finding by layer.",
         arguments: &[
             SELECTED_FLOW,
             (
                 "dialect",
-                "Bundle dialect: standard or checker_legacy.",
+                "Test Scripts INI dialect: standard or checker_legacy.",
                 true,
             ),
         ],
@@ -75,8 +75,8 @@ const SPECS: [Spec; 7] = [
     },
     Spec {
         name: "plan-to-bundle",
-        title: "Test Plan to INI Bundle",
-        description: "Compare approved test-plan requirements with a base bundle, then preview a reviewable draft.",
+        title: "Test Plan to Test Scripts INI",
+        description: "Compare approved test-plan requirements with existing Test Scripts INI files, then preview a draft for review.",
         arguments: &[
             SELECTED_FLOW,
             (
@@ -88,18 +88,6 @@ const SPECS: [Spec; 7] = [
         any_of: &[],
         choices: &[("flow_variant", &["normal", "sampling"])],
         render: plan_to_bundle,
-    },
-    Spec {
-        name: "audit-function-readiness",
-        title: "Audit Function Readiness",
-        description: "Report which Functions on a Script device are not ready and which definitions or grammar block them.",
-        arguments: &[
-            DEVICE,
-            ("function", "Optional single Function name to audit.", false),
-        ],
-        any_of: &[],
-        choices: &[],
-        render: audit_function_readiness,
     },
     Spec {
         name: "troubleshoot-failing-line",
@@ -244,11 +232,10 @@ fn compose_test_step(arguments: &Arguments) -> String {
 
 Use the Script Audit tools in this order and do not invent values:
 1. Call `list_functions` with `device_name` \"{device}\", or use `search_catalog` with a `query` built from the goal, to choose a Function on that device. On \"unknown_device\", pick from the returned candidates.
-2. Call `get_function_readiness` for the chosen Function. Only a \"ready\" Function can be composed as a line. Otherwise explain the blockers and stop.
-3. Call `get_function` with `device_name` and `function_name` for its parameters, criteria, value patterns, and Examples. Use `list_examples` for a broader search.
-4. Ask the user for any required value you cannot source from the goal, the definitions, or an Example, including the pass and fail flow targets. Never apply a default automatically.
-5. Call `compose_line` with `device`, `function`, `params`, `criteria`, an explicit `timeout` in milliseconds, `pass_path`, and `fail_path`. Add `error_code` only when the user gives one.
-6. Call `validate_line` on the result and report the line, its status, and any diagnostics.
+2. Call `get_function` with `device_name` and `function_name` for its parameters, criteria, value patterns, and Examples. Use `list_examples` for a broader search.
+3. Ask the user for any required value you cannot source from the goal, the definitions, or an Example, including the pass and fail flow targets. Never apply a default automatically.
+4. Call `compose_line` with `device`, `function`, `params`, `criteria`, an explicit `timeout` in milliseconds, `pass_path`, and `fail_path`. Add `error_code` only when the user gives one. If composition is blocked, explain the reported cause and what is missing. Do not invent syntax.
+5. If a line was composed, call `validate_line` on it and report the line, its status, and any diagnostics.
 
 The resource docs://script-grammar describes the line grammar."
     )
@@ -263,8 +250,8 @@ fn explain_script_line(arguments: &Arguments) -> String {
 
 1. Call `validate_line` with `line` set to the input above and `include_fields` true. Inspect input_context.kind, effective_line, dispatch_kind, status, diagnostics, and the annotated fields.
 2. For dispatch_kind catalog_function, call `get_function` for the Function's descriptions, value patterns, and Examples. Use `get_definition` for any field whose definition is missing or unclear.
-3. For dispatch_kind macro_invocation, do not call `get_function` with the dynamic MACRO target. Request MAIN_FLOW.ini, MACRO_LIST.ini, and referenced setting/spec files, then call `validate_ini_bundle`. Explain concrete child values only from resolver-proven execution rows.
-4. Explain the Script device or MACRO target, the Function or expanded child Function, each parameter and criterion (value, meaning, unit, and whether it is required), timeout, pass/fail paths, and any error-code field. Identify `*V:Section#` and runtime references as unresolved at line scope. A wrapped input is not a complete bundle validation.
+3. For dispatch_kind macro_invocation, do not call `get_function` with the dynamic MACRO target. Request the main flow file (MAIN_FLOW.ini), MACRO_LIST.ini, and referenced setting/spec files, then call `validate_ini_bundle`. Explain concrete child values only from resolver-proven execution rows.
+4. Explain the Script device or MACRO target, the Function or expanded child Function, each parameter and criterion (value, meaning, unit, and whether it is required), timeout, pass/fail paths, and any error-code field. Identify `*V:Section#` and runtime references as unresolved at line scope. A wrapped input does not verify all Test Scripts INI files.
 
 Read docs://script-grammar, docs://script-devices, and docs://ini-bundle-dialects for the rules."
     )
@@ -274,7 +261,7 @@ fn review_ini_bundle(arguments: &Arguments) -> String {
     let flow = arguments.required("selected_flow");
     let dialect = arguments.required("dialect");
     format!(
-        "Review the INI bundle files the user supplied for flow {flow} in the {dialect} dialect.
+        "Review the Test Scripts INI files the user supplied for flow {flow} in the {dialect} dialect.
 
 1. Collect the files as name and text pairs. MAIN_FLOW.ini is required, and MACRO_LIST.ini enables macro checks. Ask for any that are missing.
 2. Call `validate_ini_bundle` with `files`, `selected_flow` \"{flow}\", and `dialect` \"{dialect}\". Pass `runtime_bindings` only for values the user states.
@@ -290,31 +277,15 @@ fn plan_to_bundle(arguments: &Arguments) -> String {
     let flow = arguments.required("selected_flow");
     let variant = arguments.required("flow_variant");
     format!(
-        "Turn the approved test plan into a reviewable INI bundle draft for flow {flow}, variant {variant}.
+        "Turn the approved test plan into a Test Scripts INI draft for review, for flow {flow}, variant {variant}.
 
 1. Extract structured requirements from the plan the user supplied, keeping a source and revision for each. Do not invent limits, rates, or settings.
-2. Call `compare_plan_to_bundle` with the base `bundle` (all six files, `selected_flow` \"{flow}\", `dialect` \"standard\"), the `plan`, and `flow_variant` \"{variant}\".
+2. Call `compare_plan_to_bundle` with the existing Test Scripts INI files in `bundle` (all six files, `selected_flow` \"{flow}\", `dialect` \"standard\"), the `plan`, and `flow_variant` \"{variant}\".
 3. Report coverage, conflicts, and blockers. Ask the user to resolve each conflict, and stop if blockers remain.
 4. Call `compose_ini_bundle` with that request as `comparison`, plus a `flow_anchor` and the `station_settings` the user approves. The result is a read-only draft and diff.
 5. Call `validate_ini_bundle` on the drafted files and present the diff, validation status, and remaining approval gates. Nothing is exported without explicit user approval.
 
-Read docs://ini-bundle-dialects for the bundle rules."
-    )
-}
-
-fn audit_function_readiness(arguments: &Arguments) -> String {
-    let device = arguments.required("device");
-    let target = arguments.get("function").map_or_else(
-        || "every Function on it".to_string(),
-        |function| format!("Function {function}"),
-    );
-    format!(
-        "Audit readiness for Script device \"{device}\", {target}.
-
-1. Call `list_functions` with `device_name` \"{device}\" for the Function directory, unless a single Function was named.
-2. For each Function to audit, call `get_function_readiness` and record its status, line issues, bundle issues, and unaudited script keys.
-3. For a linked field with no definition, call `get_definition` and `find_functions_using` to see whether it is defined elsewhere or in another Device scope.
-4. Report a table of Function, readiness, and blockers, grouped by cause (missing definition, unsupported grammar, unaudited keys). Suggest catalog fixes, and do not compose lines for Functions that are not ready."
+Read docs://ini-bundle-dialects for the Test Scripts INI rules."
     )
 }
 
@@ -331,8 +302,8 @@ fn troubleshoot_failing_line(arguments: &Arguments) -> String {
 {symptom}
 1. Call `validate_line` with `line` set to the line above and `include_fields` true. Read each diagnostic's code, field, and message, plus the annotated field definitions.
 2. On \"unknown_device\" or \"unknown_function\", use the returned candidates, `list_devices`, or `search_catalog` to find the intended target.
-3. Call `get_function_readiness` and `get_function` to check grammar support, required fields, value patterns, and known criteria.
-4. Build the corrected line with `compose_line`, confirm it with `validate_line`, and explain each change. If the line is valid but the runtime still fails, say which parts the server cannot check, such as runtime references.
+3. Call `get_function` to check required fields, value patterns, and known criteria. Use the operation diagnostics to explain any grammar or catalog blocker.
+4. Build the corrected line with `compose_line` when the reported issues can be resolved without guessing. Confirm any composed line with `validate_line` and explain each change. If the line is valid but the runtime still fails, say which parts the server cannot check, such as runtime references.
 5. If the line is valid, or the failure is on the DUT rather than in the line, call `search_troubleshooting` with the line's `device` and `function` for engineer-written guides, and `get_troubleshooting_guide` for a guide that fits. Cite it as #<id> <title>. If none fits, say so and do not guess a root cause. With a test log, use the diagnose-dut-issue prompt instead.
 
 Read docs://script-grammar for the line rules."

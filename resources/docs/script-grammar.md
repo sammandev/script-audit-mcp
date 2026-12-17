@@ -35,7 +35,7 @@ Functions without an audited Named or Raw profile have no machine-checked encodi
 
 Write `NULL` in the criteria field when there are no criteria. Criteria are named comparisons (`Remainder=0&Power=5dB`) or a raw expectation when the profile allows one. Unknown criteria keys are preserved with warnings.
 
-Only audited profiles can be composed. Other Functions return `unsupported_grammar` instead of a guessed encoding. Use `get_function_readiness` to check.
+Only audited profiles can be composed. `compose_line` reports specific blockers, including `unsupported_grammar` when the encoding is not established. It never guesses an encoding. To check a line in a flow, use `validate_ini_bundle` with the Test Scripts INI files.
 
 ## SINGLE and MULTIPLE values
 
@@ -47,7 +47,7 @@ A parameter definition is `SINGLE` or `MULTIPLE`. In `compose_line` arguments, p
 
 | Form | Meaning | Line-tool treatment |
 | --- | --- | --- |
-| `*V:Section-Key#` | One INI bundle value | Preserved with Warning `bundle_reference_unchecked` |
+| `*V:Section-Key#` | One value from the Test Scripts INI files | Preserved with Warning `bundle_reference_unchecked` |
 | `*V:Section#` | A whole INI section merged into named fields | Named profiles only. See below. |
 | `*E:...#`, `*I:...#`, `*T:...#` | Engine runtime references | Preserved with Warning `runtime_reference_unchecked` |
 
