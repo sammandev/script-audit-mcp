@@ -328,6 +328,7 @@ const MIN_INDICATOR_CHARS: usize = 6;
 #[serde(deny_unknown_fields)]
 pub struct LogQuery {
     /// The failing test log excerpt, at most 1,000,000 bytes.
+    #[schemars(extend("x-inspector-text-upload" = true))]
     pub log: String,
     /// The Script line that failed. Supplies the device and function when they are not given.
     pub line: Option<String>,
@@ -630,6 +631,14 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_schema_marks_text_upload() {
+        let schema = serde_json::to_value(schemars::schema_for!(LogQuery)).unwrap();
+        assert_eq!(schema["properties"]["log"]["type"], "string");
+        assert_eq!(schema["properties"]["log"]["x-inspector-text-upload"], true);
+        assert!(schema["properties"]["line"].get("x-inspector-text-upload").is_none());
+    }
 
     fn guide(
         id: i64,
