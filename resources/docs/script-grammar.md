@@ -6,7 +6,7 @@ A Script line is one pipe-delimited Function invocation. The server composes and
 
 `validate_line` accepts the raw line plus one unambiguous quoted Script value or INI assignment. It preserves the original input in `line` and identifies `effective_line`, `input_context.kind`, and `dispatch_kind`. Set `include_fields` to true to add catalog-linked parameter and criteria annotations, MACRO details, and split timeout/path fields in the same report. Supported context kinds are `script_line`, `quoted_script`, `ini_assignment`, `ini_fragment`, `commented_line`, and `unknown`.
 
-Wrapper extraction is a convenience for explanation, not bundle validation. A recognized wrapper adds `wrapped_input` with a `validate_ini_bundle` hint and can be no stronger than `incomplete`. Multiple executable assignments, ambiguous prose, and malformed quotes remain `unknown` rather than being partially guessed. The line tools never read ambient files or resolve bundle values.
+Wrapper extraction is a convenience for explanation, not validation of the Test Scripts INI files. A recognized wrapper adds `wrapped_input` with a `validate_ini_bundle` hint and can be no stronger than `incomplete`. Multiple executable assignments, ambiguous prose, and malformed quotes remain `unknown` rather than being partially guessed. The line tools never read ambient files or resolve values from the INI files.
 
 ## Fields
 
@@ -54,11 +54,11 @@ A parameter definition is `SINGLE` or `MULTIPLE`. In `compose_line` arguments, p
 - A whole `*V:Section#` token in the parameter or criteria field is a section reference. `compose_line` takes these as `param_sections` and `criteria_sections` and emits them first, joined with `&`. Required fields they may supply become optional with Warning `required_from_section`.
 - A value that is exactly one reference skips its pattern check. An embedded reference (`TX_TARGET_POWER=*V:Limits-Power#dBm`) is masked before the pattern is matched.
 - Each `*X:` opener needs its own `#`. Unknown prefixes, empty payloads, and missing terminators are `invalid_reference`.
-- A single line has no bundle, so references are never resolved. `validate_ini_bundle` resolves `*V:` references against supplied files.
+- A standalone line has no INI context, so references are never resolved. `validate_ini_bundle` resolves `*V:` references against supplied files.
 
 ## Validation status
 
-`validate_line` reports `valid`, `invalid`, or `incomplete` with field-level diagnostics. Any violation makes a line `invalid`. Otherwise, unchecked items (runtime references, unsupported patterns, unresolved sections) make it `incomplete`.
+`validate_line` reports `valid`, `invalid`, or `incomplete` with field-level diagnostics. Any violation makes a line `invalid`. Otherwise, unchecked items (runtime references, unsupported patterns, unresolved sections) make it `incomplete`. A `valid` result confirms the static checks only. It does not establish that the line will pass on the DUT.
 
 Diagnostics retain `field`, `code`, `message`, and `severity`. Where evidence is exact, they also carry `expected`, `actual`, `suggested_tool`, and `suggested_action`. A suggested tool names the next read-only MCP operation. It is not a claim that the missing context has been resolved.
 

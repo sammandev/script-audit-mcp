@@ -23,6 +23,12 @@ Line tools (`compose_line` and `validate_line`) dispatch on the literal Script d
 
 `MACRO` is a built-in Script device with a special dispatch contract. `MACRO|RUN|<macro-name>|...` is the cataloged `RUN` Function. Production station rows commonly use `MACRO|<dynamic-target>|...`. The second field is then a macro section name, not a catalog Function. Dynamic targets are reported as `macro_invocation` and require `validate_ini_bundle` plus `MACRO_LIST.ini`. A same-named Function on `DLLWIFI_TEST` or another Script device never supplies the MACRO implementation.
 
+## Finding a Function
+
+1. Call `list_functions` with `device_name`, for example `{"device_name":"SSH"}`. Omit `limit` to list all Functions on that device. The directory contains the canonical device name, device description when available, and Function names and descriptions. `catalog://devices/{device}/functions` returns the same unbounded result.
+2. Call `get_function` with `device_name` and `function_name`, for example `{"device_name":"SSH","function_name":"WAITSTR"}`. `catalog://functions/{device}/{name}` returns the same details, including parameters, criteria, and Examples.
+3. Use the canonical base device name in the line. Preserve any requested DLL mode suffix, such as `#QUICK`. Call `compose_line` to build the line or `validate_line` to check existing text. Report blockers from those operations rather than inferring that the catalog listing guarantees composition or DUT success.
+
 ## Device scope resolution
 
 - The resolved Interface determines the Device scope. It is not a separate tool argument.

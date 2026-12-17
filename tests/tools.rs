@@ -3506,6 +3506,13 @@ async fn mcp_catalog_resources_mirror_their_tools() -> Result<()> {
             "missing {uri_template}: {templates:?}"
         );
     }
+    let directory = templates
+        .iter()
+        .find(|template| template["uriTemplate"] == "catalog://devices/{device}/functions")
+        .expect("device Function directory resource");
+    let description = directory["description"].as_str().unwrap_or_default();
+    assert!(description.contains("all Functions"), "{directory}");
+    assert!(description.contains("canonical device name"), "{directory}");
     let listed = session.request("resources/list", json!({})).await?;
     let resources = listed["result"]["resources"]
         .as_array()
@@ -3639,11 +3646,22 @@ async fn mcp_documentation_resources_serve_versioned_markdown() -> Result<()> {
                 "#QUICK",
                 "#PROXY",
                 "Interface",
+                "`list_functions` with `device_name`",
+                "`get_function` with `device_name` and `function_name`",
+                "Omit `limit`",
+                "Preserve any requested DLL mode suffix",
             ][..],
         ),
         (
             "docs://ini-bundle-dialects",
-            &["standard", "checker_legacy", "MAIN_FLOW.ini", "ERRCODE:"][..],
+            &[
+                "Test Scripts INI dialects",
+                "standard",
+                "checker_legacy",
+                "main flow file (`MAIN_FLOW.ini`)",
+                "`validate_ini_bundle` with `files`, `selected_flow`, and `dialect`",
+                "ERRCODE:",
+            ][..],
         ),
     ] {
         assert!(
@@ -3765,16 +3783,36 @@ async fn mcp_workflow_prompts_render_with_existing_tools_and_enforce_arguments()
             .iter()
             .filter_map(|message| message["content"]["text"].as_str())
             .collect();
-        if name == "explain-script-line" {
-            for term in [
+        let workflow_terms: &[&str] = match name {
+            "compose-test-step" => {
+                let description = prompt["description"].as_str().unwrap_or_default();
+                assert!(!description.contains("ready Function"), "{prompt}");
+                &[
+                    "`list_functions` with `device_name`",
+                    "Omit `limit`",
+                    "`get_function` with `device_name` and `function_name`",
+                    "Preserve any requested DLL mode suffix",
+                    "If a line was composed",
+                ]
+            }
+            "explain-script-line" => &[
                 "input_context.kind",
                 "dispatch_kind",
                 "validate_ini_bundle",
                 "MACRO_LIST.ini",
-                "get_function",
-            ] {
-                assert!(text.contains(term), "prompt lacks {term}: {text}");
+                "`get_function` with `device_name` and `function_name`",
+            ],
+            "review-ini-bundle" => &[
+                "main flow file (MAIN_FLOW.ini)",
+                "`get_function` with `device_name` and `function_name`",
+            ],
+            "troubleshoot-failing-line" => {
+                &["`get_function` with `device_name` and `function_name`"]
             }
+            _ => &[],
+        };
+        for term in workflow_terms {
+            assert!(text.contains(term), "{name} lacks {term}: {text}");
         }
         for value in supplied.values() {
             assert!(

@@ -30,14 +30,14 @@ const DOCS: [(&str, &str, &str, &str, &str); 3] = [
         "docs://script-devices",
         "script-devices",
         "Script Devices",
-        "Script device versus Device scope and Interface, DLL prefixes, #QUICK and #PROXY mode suffixes, and Interface aliases.",
+        "Script device versus Device scope and Interface, DLL prefixes and modes, aliases, and how to look up Functions by device.",
         include_str!("../../resources/docs/script-devices.md"),
     ),
     (
         "docs://ini-bundle-dialects",
         "ini-bundle-dialects",
         "Test Scripts INI Dialects",
-        "Test Scripts INI files and their standard and checker_legacy dialect rules.",
+        "The main flow file, companion files, and standard and checker_legacy rules for reviewing Test Scripts INI.",
         include_str!("../../resources/docs/ini-bundle-dialects.md"),
     ),
 ];
@@ -71,13 +71,13 @@ pub(super) fn templates() -> Vec<ResourceTemplate> {
             "catalog://devices/{device}",
             "device",
             "Script Device",
-            "One Script device's summary, readiness counts, and linked fields. Returns the get_device result. An Interface name is accepted as an alias.",
+            "One Script device's summary and linked fields. Returns the get_device result. An Interface name is accepted as an alias.",
         ),
         (
             "catalog://devices/{device}/functions",
             "device-functions",
             "Script Device Functions",
-            "Function names and descriptions for one Script device. Returns the same directory as list_functions.",
+            "The canonical device name, device description when available, and names and descriptions for all Functions on the device. Returns list_functions without a limit.",
         ),
         (
             "catalog://functions/{device}/{name}",

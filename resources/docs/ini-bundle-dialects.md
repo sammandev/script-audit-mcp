@@ -12,6 +12,8 @@ Test Scripts INI files together define a test station's flow. The tools take the
 
 Each row is `LABEL = "DEVICE|FUNCTION|PARAMETER|CRITERIA|TIMEOUT|PASS|FAIL|ERROR_CODE"`. The quoted value is a Script line. See `docs://script-grammar`.
 
+Call `validate_ini_bundle` with `files`, `selected_flow`, and `dialect`. Use `autofix_ini_bundle` to preview supported corrections without changing the original files. A standalone `validate_line` result cannot verify the selected flow or resolve its references.
+
 ## `standard`
 
 The project-neutral strict dialect, and the only one `compose_ini_bundle` supports.
