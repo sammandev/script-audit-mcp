@@ -141,6 +141,7 @@ pub trait Catalog: Send + Sync {
                 (
                     function.interface,
                     discovery::FunctionDirectoryEntry {
+                        id: None,
                         function_name: function.name,
                         function_description: function.description,
                     },
@@ -148,6 +149,10 @@ pub trait Catalog: Send + Sync {
             })
             .collect();
         discovery::FunctionDirectory::from_rows(device, source, rows, limit)
+    }
+
+    fn device_metadata(&self) -> Result<Vec<discovery::DeviceMetadata>> {
+        Ok(Vec::new())
     }
 
     /// Like `device_snapshot`, for operations that also read Examples.

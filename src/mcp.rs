@@ -27,9 +27,9 @@ Vocabulary:
 - Script line: `device|function|params|criteria|timeout|pass|fail`, with an optional eighth `error_code` field. Every line has seven or eight fields. Any other width is an error. Convention 1 Functions take raw positional values, and convention 2 Functions take `KEY=value` pairs. Use `NULL` for no criteria.
 
 Recommended order:
-1. Use `catalog_info` for the contract and cache revision. Use `list_devices` and `get_device` to find a Script device.
+1. Use `catalog_info` for the contract and cache revision. Use `list_devices` to find a Script device.
 2. Use `list_functions` with `device_name`, or `search_catalog`, to find a Function.
-3. Use `get_function` with `device_name` and `function_name` for parameters, criteria, and Examples, or use `list_function_fields` and `get_definition` for field lookups. Use `list_examples` to search within the Examples for one device and Function.
+3. Use `get_function` with `device_name` and `function_name` for parameters, criteria, and Examples, or use `get_definition` for independent field lookups. Use `list_examples` to search within the Examples for one device and Function.
 4. Use `compose_line` to build a line, then `validate_line` to check it. Set `include_fields` to true when annotated field details are needed. For Test Scripts INI files, use `validate_ini_bundle`, `compose_ini_bundle`, or `compare_plan_to_bundle`. Explain any operation diagnostics and do not guess missing grammar or values. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview.
 
 Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log. `search_troubleshooting` finds them by device, function, project, or text (`list_troubleshooting_facets` lists the available tags). `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it. When no guide matches, say so instead of guessing a root cause.
@@ -132,6 +132,51 @@ pub struct ListFunctionsRequest {
     pub limit: Option<u32>,
 }
 
+#[derive(Serialize, JsonSchema)]
+struct FunctionDirectoryResponse {
+    device: DirectoryDevice,
+    functions: Vec<DirectoryFunction>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct DirectoryDevice {
+    id: Option<i64>,
+    name: String,
+    description: String,
+    source: String,
+    script_interface: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct DirectoryFunction {
+    id: Option<i64>,
+    name: String,
+    description: String,
+}
+
+impl From<crate::discovery::FunctionDirectory> for FunctionDirectoryResponse {
+    fn from(directory: crate::discovery::FunctionDirectory) -> Self {
+        Self {
+            device: DirectoryDevice {
+                id: directory.device_id,
+                name: directory.interface,
+                description: directory.device_description.unwrap_or_default(),
+                source: directory.source,
+                script_interface: directory.device_name,
+            },
+            functions: directory
+                .functions
+                .into_iter()
+                .map(|function| DirectoryFunction {
+                    id: function.id,
+                    name: function.function_name,
+                    description: function.function_description,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListExamplesRequest {
@@ -160,18 +205,6 @@ struct ListExamplesResponse {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ListFunctionFieldsRequest {
-    /// Script device token; an Interface name is accepted as an alias.
-    pub device: String,
-    /// One Function name; omit to list every Function on the device.
-    pub function: Option<String>,
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub device_scope: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct DefinitionRequest {
     /// `parameter` or `criterion`.
     pub kind: crate::discovery::FieldKind,
@@ -180,13 +213,6 @@ pub struct DefinitionRequest {
     #[serde(skip)]
     #[schemars(skip)]
     pub device_scope: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GetDeviceRequest {
-    /// Script device token, e.g. `SSH` or `DLLWIFI_TEST`; an Interface name is accepted as an alias.
-    pub device: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -231,7 +257,84 @@ pub struct GetTroubleshootingGuideRequest {
 
 #[derive(Serialize, JsonSchema)]
 pub struct DeviceList {
-    pub devices: Vec<crate::discovery::DeviceRow>,
+    devices: Vec<ListedDevice>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ListedDevice {
+    name: String,
+    description: String,
+    source: String,
+    script_device: String,
+    mode_suffixes: Vec<String>,
+    function_count: usize,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct FunctionDetail {
+    function: FunctionIdentity,
+    parameters: Vec<FunctionField>,
+    criteria: Vec<FunctionField>,
+    examples: Vec<crate::model::Example>,
+    diagnostics: Vec<crate::model::Diagnostic>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct FunctionIdentity {
+    name: String,
+    description: String,
+    convention: Option<i64>,
+    source: String,
+    script_interface: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct FunctionField {
+    name: String,
+    position: Option<i64>,
+    required: bool,
+    definition: Option<FieldDefinition>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct FieldDefinition {
+    allowed_values: String,
+    cardinality: String,
+    default_value: Option<String>,
+    description: String,
+    required: bool,
+    #[serde(rename = "type")]
+    kind: String,
+    unit: String,
+    value_pattern: String,
+}
+
+impl From<crate::model::Field> for FunctionField {
+    fn from(field: crate::model::Field) -> Self {
+        Self {
+            name: field.name,
+            position: field.position,
+            required: field.required,
+            definition: field.definition.map(|definition| FieldDefinition {
+                allowed_values: definition.allowed_values,
+                cardinality: definition.cardinality,
+                default_value: definition.default_value,
+                description: definition.description,
+                required: definition.required,
+                kind: definition.kind,
+                unit: definition.unit,
+                value_pattern: definition.value_pattern,
+            }),
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+#[allow(dead_code, reason = "schema-only type")]
+struct MatchedFunctionDetail {
+    #[serde(flatten)]
+    detail: FunctionDetail,
+    matched_by: MatchedBy,
 }
 
 /// Body of an `isError: true` tool result.
@@ -249,20 +352,6 @@ pub struct ToolErrorBody {
 #[derive(Serialize, JsonSchema)]
 pub struct ToolError {
     pub error: ToolErrorBody,
-}
-
-/// A Script device result plus the match fields `invoke_device` adds when a device resolves.
-#[derive(Serialize, JsonSchema)]
-#[allow(dead_code, reason = "schema-only type")]
-struct Matched<T> {
-    #[serde(flatten)]
-    result: T,
-    /// The Script device the request resolved to.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    script_device: Option<String>,
-    /// `script_device` for an exact match, `interface` for an Interface alias (ADR 0009).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    matched_by: Option<MatchedBy>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -290,11 +379,6 @@ fn output_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
     schema.remove("description");
     schema.insert("type".into(), serde_json::json!("object"));
     Arc::new(schema)
-}
-
-/// [`output_schema`] for tools whose results carry `script_device` and `matched_by`.
-fn device_output_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
-    output_schema::<Matched<T>>()
 }
 
 /// Guide device tags a Script device or Interface stands for. A device the Function catalog does
@@ -327,7 +411,7 @@ impl McpServer {
 
     #[tool(
         title = "List Functions",
-        output_schema = output_schema::<crate::discovery::FunctionDirectory>(),
+        output_schema = output_schema::<FunctionDirectoryResponse>(),
         description = "List Function names and descriptions for one Script device, in alphabetical order. Omit limit to return all Functions. Use get_function for details.",
         annotations(read_only_hint = true)
     )]
@@ -343,21 +427,22 @@ impl McpServer {
         }
         self.invoke_catalog(move |catalog| {
             crate::device_target(&query.device_name)?;
-            match catalog.function_directory(&query.device_name, query.limit) {
+            let directory = match catalog.function_directory(&query.device_name, query.limit) {
                 Err(Error::UnknownDevice { .. }) => {
                     let matched =
                         crate::devices::resolve(&query.device_name, &catalog.interfaces()?)?;
                     catalog.function_directory(&matched.script_device, query.limit)
                 }
                 result => result,
-            }
+            }?;
+            Ok(FunctionDirectoryResponse::from(directory))
         })
         .await
     }
 
     #[tool(
         title = "Get Function",
-        output_schema = device_output_schema::<crate::model::FunctionSchema>(),
+        output_schema = output_schema::<MatchedFunctionDetail>(),
         description = "Read full scoped parameter and criteria definitions, patterns, defaults, required flags, and stored examples. No defaults are applied.",
         annotations(read_only_hint = true)
     )]
@@ -368,10 +453,25 @@ impl McpServer {
         let name = request.name.clone();
         self.invoke_device(
             request.device,
-            Alias::Accept,
+            Alias::AcceptMatchKind,
             move |catalog, device| catalog.function_snapshot(device, &name),
             move |engine, device| {
-                engine.get_function(device, &request.name, request.device_scope.as_deref())
+                let schema =
+                    engine.get_function(device, &request.name, request.device_scope.as_deref())?;
+                let function = schema.function;
+                Ok(FunctionDetail {
+                    function: FunctionIdentity {
+                        name: function.name,
+                        description: function.description,
+                        convention: function.convention,
+                        source: function.source,
+                        script_interface: device.into(),
+                    },
+                    parameters: schema.parameters.into_iter().map(Into::into).collect(),
+                    criteria: schema.criteria.into_iter().map(Into::into).collect(),
+                    examples: schema.examples,
+                    diagnostics: schema.diagnostics,
+                })
             },
         )
         .await
@@ -380,43 +480,34 @@ impl McpServer {
     #[tool(
         title = "List Script Devices",
         output_schema = output_schema::<DeviceList>(),
-        description = "List reachable Script devices (the first line field), their source, Interface, accepted DLL mode suffixes, and Function and composable counts. Start here to find a device token.",
+        description = "List reachable Script devices, their catalog names and descriptions, source, accepted DLL mode suffixes, and Function counts. Start here to find a device token.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_devices(&self) -> std::result::Result<CallToolResult, ErrorData> {
-        self.invoke_on(
-            |catalog| catalog.snapshot_without_examples(),
-            |engine| Ok(serde_json::json!({"devices": engine.list_devices()?})),
-        )
-        .await
-    }
-
-    #[tool(
-        title = "List Function Fields",
-        output_schema = device_output_schema::<crate::discovery::FunctionFieldsList>(),
-        description = "List resolved parameters and criteria (link plus scoped-over-Global definition, as in get_function) for one Function or, without function, every Function on a Script device. No Examples.",
-        annotations(read_only_hint = true)
-    )]
-    pub async fn list_function_fields(
-        &self,
-        Parameters(request): Parameters<ListFunctionFieldsRequest>,
-    ) -> std::result::Result<CallToolResult, ErrorData> {
-        let function = request.function.clone();
-        self.invoke_device(
-            request.device,
-            Alias::Accept,
-            move |catalog, device| match &function {
-                Some(name) => catalog.function_snapshot_without_examples(device, name),
-                None => catalog.device_snapshot(device),
-            },
-            move |engine, device| {
-                engine.list_function_fields(
-                    device,
-                    request.function.as_deref(),
-                    request.device_scope.as_deref(),
-                )
-            },
-        )
+        self.invoke_catalog(|catalog| {
+            let rows = Engine::new(catalog.snapshot_without_examples()?).list_devices()?;
+            let metadata = catalog.device_metadata()?;
+            Ok(DeviceList {
+                devices: rows
+                    .into_iter()
+                    .map(|row| ListedDevice {
+                        description: metadata
+                            .iter()
+                            .find(|item| {
+                                item.source == row.source
+                                    && item.interface.eq_ignore_ascii_case(&row.interface)
+                            })
+                            .and_then(|item| item.description.clone())
+                            .unwrap_or_default(),
+                        name: row.interface,
+                        source: row.source,
+                        script_device: row.script_device,
+                        mode_suffixes: row.mode_suffixes,
+                        function_count: row.function_count,
+                    })
+                    .collect(),
+            })
+        })
         .await
     }
 
@@ -639,25 +730,6 @@ impl McpServer {
                     total_matches: page.total_matches,
                 })
             },
-        )
-        .await
-    }
-
-    #[tool(
-        title = "Get Script Device",
-        output_schema = device_output_schema::<crate::discovery::DeviceSummary>(),
-        description = "Summarize one Script device: its list_devices row, Function readiness counts, and linked parameter and criteria names with whether a scoped or Global definition resolves.",
-        annotations(read_only_hint = true)
-    )]
-    pub async fn get_device(
-        &self,
-        Parameters(request): Parameters<GetDeviceRequest>,
-    ) -> std::result::Result<CallToolResult, ErrorData> {
-        self.invoke_device(
-            request.device,
-            Alias::Accept,
-            |catalog, device| catalog.device_snapshot(device),
-            |engine, device| engine.get_device(device),
         )
         .await
     }
@@ -956,8 +1028,7 @@ impl McpServer {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Alias {
-    /// Catalog reads accept an Interface name for its only Script device.
-    Accept,
+    AcceptMatchKind,
     AcceptWithoutMetadata,
     /// Lines dispatch on the literal Script device, so aliases only become suggestions.
     Reject,
@@ -969,24 +1040,18 @@ impl Alias {
         output: impl Serialize,
         matched: &DeviceMatch,
     ) -> EngineResult<serde_json::Value> {
-        match self {
-            Self::Accept => annotated(output, matched),
-            Self::AcceptWithoutMetadata | Self::Reject => plain(output),
+        let mut value = plain(output)?;
+        if self == Self::AcceptMatchKind
+            && let Some(fields) = value.as_object_mut()
+        {
+            fields.insert("matched_by".into(), plain(matched.matched_by)?);
         }
+        Ok(value)
     }
 }
 
 fn plain(output: impl Serialize) -> EngineResult<serde_json::Value> {
     serde_json::to_value(output).map_err(|error| Error::Knowledge(error.to_string()))
-}
-
-fn annotated(output: impl Serialize, matched: &DeviceMatch) -> EngineResult<serde_json::Value> {
-    let mut value = plain(output)?;
-    if let Some(fields) = value.as_object_mut() {
-        fields.insert("script_device".into(), matched.script_device.clone().into());
-        fields.insert("matched_by".into(), plain(matched.matched_by)?);
-    }
-    Ok(value)
 }
 
 fn domain_error(error: Error) -> CallToolResult {
@@ -1312,6 +1377,7 @@ mod tests {
                     (
                         "SSH".into(),
                         FunctionDirectoryEntry {
+                            id: if name == "CONNECT" { Some(42) } else { None },
                             function_name: name.into(),
                             function_description: description.into(),
                         },
@@ -1336,8 +1402,8 @@ mod tests {
         );
 
         let expected_rows = [
-            json!({"function_name":"CONNECT", "function_description":"Open a session"}),
-            json!({"function_name":"WAITSTR", "function_description":"Wait for a response"}),
+            json!({"id":42, "name":"CONNECT", "description":"Open a session"}),
+            json!({"id":null, "name":"WAITSTR", "description":"Wait for a response"}),
         ];
         for (request, count) in [
             (json!({"device_name":"ssh"}), 2),
@@ -1349,8 +1415,8 @@ mod tests {
             assert_eq!(
                 result.structured_content,
                 Some(json!({
-                    "device_name":"SSH", "source":"BUILT-IN", "device_description":null,
-                    "total_functions":2, "functions":expected_rows[..count],
+                    "device":{"id":null,"name":"SSH","description":"","source":"BUILT-IN","script_interface":"SSH"},
+                    "functions":expected_rows[..count],
                 }))
             );
         }
@@ -1553,7 +1619,7 @@ mod tests {
         let exact = list("SSH").await?;
         assert_ne!(exact.is_error, Some(true), "{exact:?}");
         let exact = exact.structured_content.unwrap_or_default();
-        assert_eq!(exact["device_name"], "SSH");
+        assert_eq!(exact["device"]["script_interface"], "SSH");
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
 
         for (device, canonical) in [
@@ -1564,15 +1630,15 @@ mod tests {
             let response = list(device).await?;
             assert_ne!(response.is_error, Some(true), "{response:?}");
             let response = response.structured_content.unwrap_or_default();
-            assert_eq!(response["device_name"], canonical);
+            assert_eq!(response["device"]["script_interface"], canonical);
         }
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 0);
 
         let aliased = list("wifi_test").await?;
         assert_ne!(aliased.is_error, Some(true), "{aliased:?}");
         let aliased = aliased.structured_content.unwrap_or_default();
-        assert_eq!(aliased["functions"][0]["function_name"], "TX");
-        assert_eq!(aliased["device_name"], "DLLWIFI_TEST");
+        assert_eq!(aliased["functions"][0]["name"], "TX");
+        assert_eq!(aliased["device"]["script_interface"], "DLLWIFI_TEST");
         assert_eq!(catalog.interface_reads.load(Ordering::SeqCst), 1);
 
         let unknown = list("WIFI").await?;
@@ -1714,8 +1780,19 @@ mod tests {
                 Ok(Self::functions())
             }
 
-            fn device_snapshot(&self, device: &str) -> EngineResult<Snapshot> {
-                self.function_snapshot_without_examples(device, "")
+            fn device_metadata(&self) -> EngineResult<Vec<crate::discovery::DeviceMetadata>> {
+                Ok([
+                    ("BUILT-IN", "Wrong source"),
+                    ("DLL", "Wireless test equipment"),
+                ]
+                .into_iter()
+                .map(|(source, description)| crate::discovery::DeviceMetadata {
+                    id: None,
+                    source: source.into(),
+                    interface: "wifi_test".into(),
+                    description: Some(description.into()),
+                })
+                .collect())
             }
 
             fn function_snapshot(&self, _: &str, _: &str) -> EngineResult<Snapshot> {
@@ -1742,38 +1819,13 @@ mod tests {
             Some(json!({"devices": [{
                 "script_device": "DLLWIFI_TEST",
                 "source": "DLL",
-                "interface": "WIFI_TEST",
+                "name": "WIFI_TEST",
+                "description": "Wireless test equipment",
                 "mode_suffixes": ["QUICK", "PROXY"],
-                "function_count": 1,
-                "composable_count": 0
+                "function_count": 1
             }]}))
         );
 
-        let device = server
-            .get_device(Parameters(GetDeviceRequest {
-                device: "WIFI_TEST".into(),
-            }))
-            .await?;
-        assert_ne!(device.is_error, Some(true), "{device:?}");
-        let device = device.structured_content.unwrap_or_default();
-        assert_eq!(device["script_device"], "DLLWIFI_TEST");
-        assert_eq!(device["matched_by"], "interface");
-        assert_eq!(
-            device["readiness"],
-            json!({"ready": 0, "bundle_ready": 0, "not_ready": 1})
-        );
-
-        let fields = server
-            .list_function_fields(Parameters(ListFunctionFieldsRequest {
-                device: "DLLWIFI_TEST".into(),
-                function: None,
-                device_scope: None,
-            }))
-            .await?;
-        assert_eq!(
-            fields.structured_content.unwrap_or_default()["functions"][0]["name"],
-            "TX"
-        );
         for kind in ["parameter", "criterion"] {
             let request = || -> serde_json::Result<DefinitionRequest> {
                 serde_json::from_value(json!({"kind": kind, "name": "ANT"}))

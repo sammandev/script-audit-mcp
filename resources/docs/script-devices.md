@@ -17,7 +17,7 @@
 
 ## Interface aliases
 
-Discovery tools (`get_device`, `list_functions`, `get_function`, `list_function_fields`, `list_examples`, and the `catalog://` resources) also accept a bare Interface name when it maps to exactly one Script device. `WIFI_TEST` resolves to `DLLWIFI_TEST`. The directory returns the canonical `device_name`. Detailed discovery results can include `script_device` and `matched_by: "interface"`.
+`list_functions`, `get_function`, `list_examples`, and the corresponding `catalog://` resources also accept a bare Interface name when it maps to exactly one Script device. `WIFI_TEST` resolves to `DLLWIFI_TEST`. Use `script_device` from `list_devices`, or `script_interface` from the directory or Function detail, as the Script token. `get_function` returns `matched_by: "interface"` for an alias.
 
 Line tools (`compose_line` and `validate_line`) dispatch on the literal Script device and never alias. An unknown Script device returns `unknown_device` with close `candidates`.
 

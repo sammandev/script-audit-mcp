@@ -11,7 +11,7 @@ from typing import Any
 
 # Must match the server's tools/list; tests/tools.rs fails when the two drift.
 EXPECTED_TOOLS = {
-    "catalog_info", "list_devices", "get_device", "list_function_fields",
+    "catalog_info", "list_devices",
     "get_definition", "find_functions_using", "search_catalog", "list_examples",
     "list_functions", "get_function",
     "compose_line", "validate_line", "validate_ini_bundle",

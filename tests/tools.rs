@@ -2853,7 +2853,12 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
     let failed = |error: rmcp::ErrorData| script_audit_mcp::Error::Knowledge(error.to_string());
 
     let tools = McpServer::tool_router().list_all();
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 19);
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| matches!(tool.name.as_ref(), "get_device" | "list_function_fields"))
+    );
     let mut schemas = BTreeMap::new();
     for tool in &tools {
         assert!(
@@ -2875,25 +2880,9 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
     let results = vec![
         ("catalog_info", server.catalog_info().await),
         ("list_devices", server.list_devices().await),
-        (
-            "get_device",
-            server
-                .get_device(args(json!({"device": "WIFI_TEST"}))?)
-                .await,
-        ),
-        (
-            "get_device",
-            server.get_device(args(json!({"device": "WIFI"}))?).await,
-        ),
         ("get_function", server.get_function(args(json!({
             "device_name": "DLLWIFI_TEST", "function_name": "TX_MULTI_VERIFICATION"
         }))?).await),
-        (
-            "list_function_fields",
-            server
-                .list_function_fields(args(json!({"device": "SSH"}))?)
-                .await,
-        ),
         (
             "get_definition",
             server
@@ -3004,7 +2993,13 @@ async fn mcp_simplified_inputs_keep_function_detail() -> Result<()> {
     assert_ne!(result.is_error, Some(true), "{result:?}");
     let detail = result.structured_content.unwrap_or_default();
     assert_eq!(detail["function"]["name"], "TX_MULTI_VERIFICATION");
-    assert_eq!(detail["device_scope"], "WIFI_TEST");
+    assert_eq!(detail["function"]["script_interface"], "DLLWIFI_TEST");
+    assert_eq!(detail["matched_by"], "script_device");
+    assert!(detail.get("device_scope").is_none());
+    assert!(detail.get("script_device").is_none());
+    assert!(detail["function"].get("composition_supported").is_none());
+    assert!(detail["parameters"][0].get("device_name").is_none());
+    assert!(detail["parameters"][0]["definition"].get("name").is_none());
     assert!(detail["parameters"].is_array());
     assert!(detail["criteria"].is_array());
     assert!(detail["examples"].is_array());
@@ -3491,8 +3486,12 @@ async fn mcp_catalog_resources_mirror_their_tools() -> Result<()> {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    assert!(
+        !templates
+            .iter()
+            .any(|template| template["uriTemplate"] == "catalog://devices/{device}")
+    );
     for uri_template in [
-        "catalog://devices/{device}",
         "catalog://devices/{device}/functions",
         "catalog://functions/{device}/{name}",
         "catalog://definitions/{kind}/{name}",
@@ -3538,23 +3537,12 @@ async fn mcp_catalog_resources_mirror_their_tools() -> Result<()> {
             json!({"id":1}),
         ),
         (
-            "catalog://devices/SSH",
-            "get_device",
-            json!({"device":"SSH"}),
-        ),
-        // Path segments are percent-decoded: %53 is `S`.
-        (
-            "catalog://devices/%53SH",
-            "get_device",
-            json!({"device":"SSH"}),
-        ),
-        (
             "catalog://devices/DLLWIFI_TEST/functions",
             "list_functions",
             json!({"device_name":"DLLWIFI_TEST"}),
         ),
         (
-            "catalog://functions/SSH/OPEN",
+            "catalog://functions/%53SH/OPEN",
             "get_function",
             json!({"device_name":"SSH","function_name":"OPEN"}),
         ),
@@ -3593,6 +3581,7 @@ async fn mcp_catalog_resources_mirror_their_tools() -> Result<()> {
 
     for uri in [
         "catalog://nothing",
+        "catalog://devices/SSH",
         "catalog://devices/SSH/extra/segment",
         "catalog://functions/SSH/NO_SUCH_FUNCTION",
         "catalog://devices/NO_SUCH_DEVICE",
@@ -3932,8 +3921,8 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
             assert!(tool["title"].as_str().is_some_and(|title| title.contains("Test Scripts INI")),
                 "unexpected title for {name}: {}", tool["title"]);
         }
-        assert_eq!(tools.len(), 21);
-        for name in ["catalog_info", "list_devices", "get_device", "list_function_fields", "get_definition", "find_functions_using", "search_catalog", "list_examples", "list_functions", "get_function", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle", "search_troubleshooting", "match_troubleshooting_log", "get_troubleshooting_guide", "list_troubleshooting_facets"] {
+        assert_eq!(tools.len(), 19);
+        for name in ["catalog_info", "list_devices", "get_definition", "find_functions_using", "search_catalog", "list_examples", "list_functions", "get_function", "compose_line", "validate_line", "validate_ini_bundle", "autofix_line", "autofix_ini_bundle", "compare_plan_to_bundle", "compose_ini_bundle", "search_troubleshooting", "match_troubleshooting_log", "get_troubleshooting_guide", "list_troubleshooting_facets"] {
             assert!(tools.iter().any(|tool| tool["name"] == name && tool["annotations"]["readOnlyHint"] == true));
         }
         for removed in ["parse_line", "suggest_criteria"] {

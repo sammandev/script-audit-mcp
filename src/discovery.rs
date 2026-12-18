@@ -87,6 +87,7 @@ pub struct FunctionFieldsList {
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FunctionDirectoryEntry {
+    pub id: Option<i64>,
     pub function_name: String,
     pub function_description: String,
 }
@@ -94,7 +95,9 @@ pub struct FunctionDirectoryEntry {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FunctionDirectory {
     pub device_name: String,
+    pub interface: String,
     pub source: String,
+    pub device_id: Option<i64>,
     pub device_description: Option<String>,
     pub total_functions: usize,
     pub functions: Vec<FunctionDirectoryEntry>,
@@ -116,6 +119,7 @@ impl FunctionDirectory {
                 candidates: Vec::new(),
             })?;
         let device_name = script_device(source, interface);
+        let interface = interface.clone();
         let mut functions: Vec<_> = rows.into_iter().map(|(_, entry)| entry).collect();
         functions.sort_by_cached_key(|entry| {
             (
@@ -129,12 +133,22 @@ impl FunctionDirectory {
         }
         Ok(Self {
             device_name,
+            interface,
             source: source.into(),
+            device_id: None,
             device_description: None,
             total_functions,
             functions,
         })
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct DeviceMetadata {
+    pub id: Option<i64>,
+    pub source: String,
+    pub interface: String,
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

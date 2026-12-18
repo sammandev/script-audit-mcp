@@ -107,15 +107,13 @@ agent does not access Ubuntu or the production/deployment database.
 
 | Tool | Arguments |
 | --- | --- |
-| `list_devices` | None; returns every reachable Script device with source, Interface, DLL mode suffixes, and Function/composable counts |
-| `get_device` | `device`; returns the device row, Function readiness counts, and linked field names with resolution |
+| `list_devices` | None; returns each reachable Script device's catalog name, description, source, Script token, DLL mode suffixes, and Function count |
 | `catalog_info` | None; returns the catalog contract, a sha256 content revision (ADR 0008), server version, and row counts |
-| `list_functions` | Required `device_name`, optional `limit` (1-500; omit for all). Returns the canonical device, source, optional device description, total Function count, and names with descriptions |
-| `get_function` | `device_name`, `function_name`; returns metadata, linked definitions, patterns, examples, diagnostics |
-| `list_function_fields` | `device`, optional `function`; resolved parameters and criteria for one or every Function on a device |
+| `list_functions` | Required `device_name`, optional `limit` (1-500; omit for all). Returns `device` (`id`, `name`, `description`, `source`, `script_interface`) and alphabetized `functions` (`id`, `name`, `description`). IDs are `null` when the catalog does not expose them |
+| `get_function` | `device_name`, `function_name`; returns compact Function metadata (including `script_interface`), linked definitions, examples, diagnostics, and `matched_by` |
 | `get_definition` / `find_functions_using` | `kind` (`parameter` or `criterion`), `name`; definitions across scopes, or the Functions that link a field |
 | `search_catalog` | `query`, optional `kinds`, `limit` (1-100, default 20); ranked Function and definition matches |
-| `list_examples` | Optional `device`, `function`, `query`, `limit` (1-500; omit for all); stored Examples and `total_matches` before the limit |
+| `list_examples` | Required `device`, `function`, optional `query`, `limit` (1-500; omit for all); stored Examples and `total_matches` before the limit |
 | `compose_line` | `device`, `function`, `params`, `criteria`, `timeout`, `pass_path`, `fail_path`, optional `error_code`, `param_sections`, `criteria_sections` |
 | `validate_line` | `line`, optional `include_fields`; returns `valid`, `invalid`, or `incomplete`, effective segments, input/dispatch context, and diagnostics; `include_fields: true` adds device, Function, MACRO, parameter, criteria, timeout, and flow annotations |
 | `autofix_line` | `line`; previews unambiguous DLL prefix corrections and validates the resulting line |
@@ -173,7 +171,7 @@ TO script_audit_mcp;
 | URI | Contents |
 | --- | --- |
 | `catalog://devices`, `catalog://info` | Same JSON as `list_devices` and `catalog_info` |
-| `catalog://devices/{device}`, `catalog://devices/{device}/functions` | Same JSON as `get_device` and `list_functions` for that device |
+| `catalog://devices/{device}/functions` | Same JSON as `list_functions` for that device |
 | `catalog://functions/{device}/{name}` | Same JSON as `get_function` |
 | `catalog://definitions/{kind}/{name}` | Same JSON as `get_definition`; empty results are resource-not-found |
 | `catalog://examples/{device}/{name}` | Same JSON as `list_examples(device, function)` |

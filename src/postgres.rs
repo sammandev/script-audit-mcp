@@ -183,6 +183,40 @@ impl PostgresCatalog {
     }
 }
 
+fn read_device_metadata(
+    transaction: &mut ::postgres::Transaction<'_>,
+    source: Option<&str>,
+    interface: Option<&str>,
+) -> Result<Vec<crate::discovery::DeviceMetadata>> {
+    let readable: bool = transaction
+        .query_one(
+            "SELECT COALESCE(has_table_privilege(to_regclass('mcp_v1_device_metadata'), 'SELECT'), FALSE)",
+            &[],
+        )?
+        .try_get(0)?;
+    if !readable {
+        return Ok(Vec::new());
+    }
+    let interface = interface.map(str::to_ascii_uppercase);
+    rows(
+        transaction,
+        r#"SELECT (to_jsonb(metadata)->>'id')::bigint AS id, source, interface, description
+           FROM mcp_v1_device_metadata AS metadata
+           WHERE ($1::text IS NULL OR source = $1)
+             AND ($2::text IS NULL OR upper(interface COLLATE "C") = $2)
+           ORDER BY interface COLLATE "C""#,
+        &[&source, &interface],
+        |row| {
+            Ok(crate::discovery::DeviceMetadata {
+                id: row.try_get("id")?,
+                source: row.try_get("source")?,
+                interface: row.try_get("interface")?,
+                description: row.try_get("description")?,
+            })
+        },
+    )
+}
+
 impl Catalog for PostgresCatalog {
     fn snapshot(&self) -> Result<Snapshot> {
         self.read(SnapshotScope::Full, Examples::Read)
@@ -204,7 +238,7 @@ impl Catalog for PostgresCatalog {
         let entries = rows(
             &mut transaction,
             &format!(
-                r#"SELECT interface, name, description FROM {prefix}functions
+                r#"SELECT id::bigint AS id, interface, name, description FROM {prefix}functions
                 WHERE source = $1 AND upper(interface COLLATE "C") = $2"#
             ),
             &[&source, &interface.to_ascii_uppercase()],
@@ -212,6 +246,7 @@ impl Catalog for PostgresCatalog {
                 Ok((
                     row.try_get("interface")?,
                     FunctionDirectoryEntry {
+                        id: row.try_get("id")?,
                         function_name: row.try_get("name")?,
                         function_description: row.try_get("description")?,
                     },
@@ -219,26 +254,24 @@ impl Catalog for PostgresCatalog {
             },
         )?;
         let mut directory = FunctionDirectory::from_rows(device, source, entries, limit)?;
-        let readable: bool = transaction
-            .query_one(
-                "SELECT COALESCE(has_table_privilege(to_regclass('mcp_v1_device_metadata'), 'SELECT'), FALSE)",
-                &[],
-            )?
-            .try_get(0)?;
-        if readable {
-            directory.device_description = transaction
-                .query_opt(
-                    r#"SELECT description FROM mcp_v1_device_metadata
-                       WHERE source = $1 AND upper(interface COLLATE "C") = $2
-                       ORDER BY interface COLLATE "C" LIMIT 1"#,
-                    &[&source, &interface.to_ascii_uppercase()],
-                )?
-                .map(|row| row.try_get::<_, Option<String>>(0))
-                .transpose()?
-                .flatten();
+        if let Some(metadata) =
+            read_device_metadata(&mut transaction, Some(source), Some(interface))?
+                .into_iter()
+                .next()
+        {
+            directory.device_id = metadata.id;
+            directory.device_description = metadata.description;
         }
         transaction.commit()?;
         Ok(directory)
+    }
+
+    fn device_metadata(&self) -> Result<Vec<crate::discovery::DeviceMetadata>> {
+        let mut connection = self.checkout()?;
+        let (mut transaction, _) = read_only(&mut connection)?;
+        let metadata = read_device_metadata(&mut transaction, None, None)?;
+        transaction.commit()?;
+        Ok(metadata)
     }
 
     fn device_snapshot_with_examples(&self, device: &str) -> Result<Snapshot> {
@@ -1114,9 +1147,11 @@ mod tests {
             .map_err(|error| Error::Knowledge(error.to_string()))?;
         assert_ne!(listing.is_error, Some(true), "{listing:?}");
         let listing = listing.structured_content.unwrap_or_default();
-        assert_eq!(listing["device_name"], "SSH");
-        assert_eq!(listing["functions"][0]["function_name"], "SENDSTR");
-        assert!(listing["device_description"].is_null());
+        assert_eq!(listing["device"]["script_interface"], "SSH");
+        assert_eq!(listing["functions"][0]["name"], "SENDSTR");
+        assert!(listing["functions"][0]["id"].is_i64());
+        assert_eq!(listing["device"]["description"], "");
+        assert!(listing["device"]["id"].is_null());
 
         connection.batch_execute(
             "CREATE VIEW mcp_v1_device_metadata AS
@@ -1130,6 +1165,22 @@ mod tests {
                 .device_description
                 .as_deref(),
             Some("Remote shell")
+        );
+        assert!(
+            fixture
+                .catalog
+                .function_directory("SSH", None)?
+                .device_id
+                .is_none()
+        );
+        connection.batch_execute(
+            "CREATE OR REPLACE VIEW mcp_v1_device_metadata AS
+             SELECT * FROM (VALUES ('ssh'::text, 'DLL'::text, 'Wrong source'::text, 7::bigint),
+               ('ssh', 'BUILT-IN', 'Remote shell', 17)) AS metadata(interface, source, description, id)",
+        )?;
+        assert_eq!(
+            fixture.catalog.function_directory("SSH", None)?.device_id,
+            Some(17)
         );
 
         connection.batch_execute("ALTER TABLE examples_data RENAME TO examples")?;

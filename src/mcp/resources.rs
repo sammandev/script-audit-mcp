@@ -8,8 +8,8 @@ use rmcp::{
 };
 
 use super::{
-    DefinitionRequest, GetDeviceRequest, GetFunctionRequest, GetTroubleshootingGuideRequest,
-    ListFunctionsRequest, McpServer,
+    DefinitionRequest, GetFunctionRequest, GetTroubleshootingGuideRequest, ListFunctionsRequest,
+    McpServer,
 };
 use crate::discovery::FieldKind;
 
@@ -68,12 +68,6 @@ pub(super) fn list() -> Vec<Resource> {
 pub(super) fn templates() -> Vec<ResourceTemplate> {
     [
         (
-            "catalog://devices/{device}",
-            "device",
-            "Script Device",
-            "One Script device's summary and linked fields. Returns the get_device result. An Interface name is accepted as an alias.",
-        ),
-        (
             "catalog://devices/{device}/functions",
             "device-functions",
             "Script Device Functions",
@@ -117,7 +111,6 @@ pub(super) fn templates() -> Vec<ResourceTemplate> {
 enum Route {
     Devices,
     Info,
-    Device(String),
     DeviceFunctions(String),
     Function(String, String),
     Definition(FieldKind, String),
@@ -138,7 +131,6 @@ fn route(uri: &str) -> Option<Route> {
     let route = match (segments.next()?.as_str(), segments.next(), segments.next()) {
         ("devices", None, None) => Route::Devices,
         ("info", None, None) => Route::Info,
-        ("devices", Some(device), None) => Route::Device(device),
         ("devices", Some(device), Some(rest)) if rest == "functions" => {
             Route::DeviceFunctions(device)
         }
@@ -188,11 +180,6 @@ pub(super) async fn read(server: &McpServer, uri: &str) -> Result<ReadResourceRe
     let result = match route {
         Route::Devices => server.list_devices().await?,
         Route::Info => server.catalog_info().await?,
-        Route::Device(device) => {
-            server
-                .get_device(Parameters(GetDeviceRequest { device }))
-                .await?
-        }
         Route::DeviceFunctions(device) => {
             server
                 .list_functions(Parameters(ListFunctionsRequest {
