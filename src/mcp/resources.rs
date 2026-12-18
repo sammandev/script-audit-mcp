@@ -11,7 +11,7 @@ use super::{
     DefinitionRequest, GetDeviceRequest, GetFunctionRequest, GetTroubleshootingGuideRequest,
     ListFunctionsRequest, McpServer,
 };
-use crate::discovery::{ExampleQuery, FieldKind};
+use crate::discovery::FieldKind;
 
 const JSON: &str = "application/json";
 const MARKDOWN: &str = "text/markdown";
@@ -95,7 +95,7 @@ pub(super) fn templates() -> Vec<ResourceTemplate> {
             "catalog://examples/{device}/{name}",
             "function-examples",
             "Function Examples",
-            "Stored Examples for one Function on the first page. Returns the list_examples result.",
+            "Stored Examples for one device and Function. Returns the list_examples result.",
         ),
         (
             "catalog://troubleshooting/guides/{id}",
@@ -221,10 +221,11 @@ pub(super) async fn read(server: &McpServer, uri: &str) -> Result<ReadResourceRe
         }
         Route::Examples(device, name) => {
             server
-                .list_examples(Parameters(ExampleQuery {
-                    device: Some(device),
-                    function: Some(name),
-                    ..ExampleQuery::default()
+                .list_examples(Parameters(super::ListExamplesRequest {
+                    device,
+                    function: name,
+                    query: None,
+                    limit: None,
                 }))
                 .await?
         }

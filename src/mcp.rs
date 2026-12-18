@@ -29,7 +29,7 @@ Vocabulary:
 Recommended order:
 1. Use `catalog_info` for the contract and cache revision. Use `list_devices` and `get_device` to find a Script device.
 2. Use `list_functions` with `device_name`, or `search_catalog`, to find a Function.
-3. Use `get_function` with `device_name` and `function_name` for parameters, criteria, and Examples, or use `list_function_fields` and `get_definition` for field lookups. Use `list_examples` for broader example searches.
+3. Use `get_function` with `device_name` and `function_name` for parameters, criteria, and Examples, or use `list_function_fields` and `get_definition` for field lookups. Use `list_examples` to search within the Examples for one device and Function.
 4. Use `compose_line` to build a line, then `validate_line` to check it. Set `include_fields` to true when annotated field details are needed. For Test Scripts INI files, use `validate_ini_bundle`, `compose_ini_bundle`, or `compare_plan_to_bundle`. Explain any operation diagnostics and do not guess missing grammar or values. Use `autofix_line` or `autofix_ini_bundle` for a read-only correction preview.
 
 Diagnosing a DUT failure: `match_troubleshooting_log` ranks engineer-written troubleshooting guides against a failing test log. `search_troubleshooting` finds them by device, function, project, or text (`list_troubleshooting_facets` lists the available tags). `get_troubleshooting_guide` returns the symptom, root cause, final solution, log indicators, and steps with checked script snippets. Base every diagnosis on a guide and cite it. When no guide matches, say so instead of guessing a root cause.
@@ -130,6 +130,32 @@ pub struct ListFunctionsRequest {
     pub device_name: String,
     /// Maximum Functions to return (1-500). Omit for all Functions on the device.
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListExamplesRequest {
+    /// Script device token; an unambiguous Interface name is also accepted.
+    pub device: String,
+    /// Function name, matched case-insensitively.
+    pub function: String,
+    /// Case-insensitive text matched against the script or its meaning.
+    pub query: Option<String>,
+    /// Maximum Examples to return (1-500). Omit for all matches.
+    pub limit: Option<u32>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ExampleItem {
+    script: String,
+    meaning: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ListExamplesResponse {
+    examples: Vec<ExampleItem>,
+    /// Matches after filtering and before applying the limit.
+    total_matches: usize,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -578,42 +604,43 @@ impl McpServer {
 
     #[tool(
         title = "List Examples",
-        output_schema = device_output_schema::<crate::discovery::ExamplePage>(),
-        description = "List stored Examples (script and meaning), filtered by Script device, Function, and case-insensitive text over script or meaning. Returns all matches unless limit (1-500) is set, plus the total match count before limit.",
+        output_schema = output_schema::<ListExamplesResponse>(),
+        description = "List stored Examples for one Script device and Function. Optional query matches text in their scripts or meanings case-insensitively. Returns all matches unless limit (1-500) is set, plus the total match count before limit.",
         annotations(read_only_hint = true)
     )]
     pub async fn list_examples(
         &self,
-        Parameters(query): Parameters<crate::discovery::ExampleQuery>,
+        Parameters(request): Parameters<ListExamplesRequest>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
-        let preflight = crate::discovery::ExampleQuery {
-            device: None,
-            function: None,
-            ..query.clone()
-        };
-        if let Err(error) = Engine::new(Snapshot::default()).list_examples(&preflight) {
+        if let Err(error) = crate::discovery::Window::new(None, request.limit, None) {
             return Ok(domain_error(error));
         }
-        match query.device.clone() {
-            Some(device) => {
-                self.invoke_device(
-                    device,
-                    Alias::Accept,
-                    |catalog, device| catalog.device_snapshot_with_examples(device),
-                    move |engine, device| {
-                        engine.list_examples(&crate::discovery::ExampleQuery {
-                            device: Some(device.into()),
-                            ..query
+        self.invoke_device(
+            request.device,
+            Alias::AcceptWithoutMetadata,
+            |catalog, device| catalog.device_snapshot_with_examples(device),
+            move |engine, device| {
+                let page = engine.list_examples(&crate::discovery::ExampleQuery {
+                    device: Some(device.into()),
+                    function: Some(request.function),
+                    query: request.query,
+                    limit: request.limit,
+                    cursor: None,
+                })?;
+                Ok(ListExamplesResponse {
+                    examples: page
+                        .examples
+                        .into_iter()
+                        .map(|example| ExampleItem {
+                            script: example.script,
+                            meaning: example.meaning,
                         })
-                    },
-                )
-                .await
-            }
-            None => {
-                self.invoke(move |engine| engine.list_examples(&query))
-                    .await
-            }
-        }
+                        .collect(),
+                    total_matches: page.total_matches,
+                })
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -858,10 +885,10 @@ impl McpServer {
             } else {
                 match crate::devices::resolve(&device, &catalog.interfaces()?) {
                     Ok(matched) if matched.matched_by == MatchedBy::ScriptDevice => matched,
-                    Ok(matched) if alias == Alias::Accept => {
+                    Ok(matched) if alias != Alias::Reject => {
                         let snapshot = load(catalog, &matched.script_device)?;
                         let output = operation(Engine::new(snapshot), &matched.script_device)?;
-                        return annotated(output, &matched);
+                        return alias.present(output, &matched);
                     }
                     Ok(matched) => {
                         return operation(Engine::new(snapshot), &device)
@@ -876,10 +903,7 @@ impl McpServer {
                 }
             };
             let output = operation(Engine::new(snapshot), &matched.script_device)?;
-            match alias {
-                Alias::Accept => annotated(output, &matched),
-                Alias::Reject => plain(output),
-            }
+            alias.present(output, &matched)
         })
         .await
     }
@@ -934,8 +958,22 @@ impl McpServer {
 enum Alias {
     /// Catalog reads accept an Interface name for its only Script device.
     Accept,
+    AcceptWithoutMetadata,
     /// Lines dispatch on the literal Script device, so aliases only become suggestions.
     Reject,
+}
+
+impl Alias {
+    fn present(
+        self,
+        output: impl Serialize,
+        matched: &DeviceMatch,
+    ) -> EngineResult<serde_json::Value> {
+        match self {
+            Self::Accept => annotated(output, matched),
+            Self::AcceptWithoutMetadata | Self::Reject => plain(output),
+        }
+    }
 }
 
 fn plain(output: impl Serialize) -> EngineResult<serde_json::Value> {
@@ -1320,43 +1358,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_examples_uses_device_snapshot_with_examples_only_with_a_filter()
-    -> std::result::Result<(), ErrorData> {
+    async fn list_examples_filters_one_function_and_counts_matches_before_limit()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use crate::model::{Example, Function};
+
         struct ScopedCatalog;
 
         impl Catalog for ScopedCatalog {
             fn snapshot(&self) -> EngineResult<Snapshot> {
-                Ok(Snapshot::default())
+                panic!("list_examples must not load a broad snapshot")
             }
 
             fn device_snapshot_with_examples(&self, device: &str) -> EngineResult<Snapshot> {
                 assert_eq!(device, "ssh");
-                Err(Error::Knowledge("scoped catalog was loaded".into()))
+                Ok(Snapshot {
+                    functions: ["WAITSTR", "CONNECT"]
+                        .into_iter()
+                        .map(|name| Function {
+                            name: name.into(),
+                            source: "BUILT-IN".into(),
+                            interface: "SSH".into(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    examples: [
+                        ("WAITSTR", "DUT@Done", "Wait for completion"),
+                        ("WAITSTR", "DUT@OK", "Wait until checks are done"),
+                        ("WAITSTR", "DUT@Ready", "Wait for readiness"),
+                        ("CONNECT", "DUT@Done", "Open session"),
+                    ]
+                    .into_iter()
+                    .map(|(function, parameter, meaning)| Example {
+                        function_name: function.into(),
+                        device_name: "SSH".into(),
+                        function_source: "BUILT-IN".into(),
+                        script: format!("SSH|{function}|{parameter}|NULL|500|NEXT|FAIL"),
+                        meaning: meaning.into(),
+                    })
+                    .collect(),
+                    ..Default::default()
+                })
             }
         }
 
         let server = McpServer::new(Arc::new(ScopedCatalog));
-        let broad = server
-            .list_examples(Parameters(crate::discovery::ExampleQuery::default()))
-            .await?;
-        assert_eq!(
-            broad.structured_content,
-            Some(json!({"examples": [], "total_matches": 0}))
-        );
+        let parameters = |value| serde_json::from_value(value).map(Parameters);
         let filtered = server
-            .list_examples(Parameters(crate::discovery::ExampleQuery {
-                device: Some("ssh".into()),
-                ..Default::default()
-            }))
+            .list_examples(parameters(json!({
+                "device": "ssh", "function": "waitstr", "query": " DONE ", "limit": 1,
+            }))?)
             .await?;
-        assert_eq!(filtered.is_error, Some(true));
         assert_eq!(
             filtered.structured_content,
-            Some(json!({"error": {
-                "code": "knowledge_error",
-                "message": Error::Knowledge("scoped catalog was loaded".into()).to_string(),
-                "diagnostics": []
-            }})),
+            Some(json!({
+                "examples": [{"script": "SSH|WAITSTR|DUT@Done|NULL|500|NEXT|FAIL", "meaning": "Wait for completion"}],
+                "total_matches": 2,
+            }))
+        );
+        assert!(parameters(json!({"device": "ssh"})).is_err());
+        assert!(parameters(json!({"function": "WAITSTR"})).is_err());
+        let empty = server
+            .list_examples(parameters(json!({
+                "device": "ssh", "function": "waitstr", "query": "Open session",
+            }))?)
+            .await?;
+        assert_eq!(
+            empty.structured_content,
+            Some(json!({"examples": [], "total_matches": 0}))
         );
         Ok(())
     }

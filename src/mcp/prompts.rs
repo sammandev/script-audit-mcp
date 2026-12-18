@@ -232,7 +232,7 @@ fn compose_test_step(arguments: &Arguments) -> String {
 
 Use the Script Audit tools in this order and do not invent values:
 1. Call `list_functions` with `device_name` \"{device}\". Omit `limit` to see all Function names and descriptions for that device, then choose a Function that fits the goal. On \"unknown_device\", use the returned candidates to confirm the intended device.
-2. Call `get_function` with `device_name` and `function_name` for its parameters, criteria, value patterns, and Examples. Use the canonical base device name from the directory for the Script line. Preserve any requested DLL mode suffix on the line. Use `list_examples` for a broader search.
+2. Call `get_function` with `device_name` and `function_name` for its parameters, criteria, value patterns, and Examples. Use the canonical base device name from the directory for the Script line. Preserve any requested DLL mode suffix on the line. Use `list_examples` with `device` and `function` to search within their stored Examples.
 3. Ask the user for any required value you cannot source from the goal, the definitions, or an Example, including the pass and fail flow targets. Never apply a default automatically.
 4. Call `compose_line` with `device`, `function`, `params`, `criteria`, an explicit `timeout` in milliseconds, `pass_path`, and `fail_path`. Add `error_code` only when the user gives one. If composition is blocked, explain the reported cause and what is missing. Do not invent syntax.
 5. If a line was composed, call `validate_line` on it and report the line, its status, and any diagnostics. Static validation does not establish that the step will pass on the DUT.

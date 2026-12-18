@@ -2913,7 +2913,9 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
         (
             "list_examples",
             server
-                .list_examples(args(json!({"device": "WIFI_TEST"}))?)
+                .list_examples(args(json!({
+                    "device": "WIFI_TEST", "function": "TX_MULTI_VERIFICATION"
+                }))?)
                 .await,
         ),
         (
