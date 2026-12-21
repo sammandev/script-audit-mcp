@@ -105,7 +105,7 @@ fn fixture_snapshot() -> Snapshot {
             function_source: "DLL".into(),
             device_name: "WIFI_TEST".into(),
             function_name: "TX_MULTI_VERIFICATION".into(),
-            script: "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|".into(),
+            script: "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL".into(),
             meaning: "Fixture: verify antennas".into(),
         }],
         ..Snapshot::default()
@@ -929,7 +929,7 @@ fn parse_line_splits_fields_and_annotates_definitions() -> Result<()> {
 
     let engine = fixture();
     let named = engine.parse_line(
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2&FOO=1&*V:Common#|POWER=5|20000|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2&FOO=1&*V:Common#|POWER=5|20000|NEXT|FAIL|ErrCODE:E1",
         None,
     )?;
     assert_eq!(named.device.as_deref(), Some("DLLWIFI_TEST"));
@@ -940,7 +940,7 @@ fn parse_line_splits_fields_and_annotates_definitions() -> Result<()> {
     assert_eq!(named.timeout.as_deref(), Some("20000"));
     assert_eq!(named.pass_path.as_deref(), Some("NEXT"));
     assert_eq!(named.fail_path.as_deref(), Some("FAIL"));
-    assert_eq!(named.error_code.as_deref(), Some(""));
+    assert_eq!(named.error_code.as_deref(), Some("ErrCODE:E1"));
     let parameters = &named.parameters;
     assert_eq!(parameters.encoding, PayloadEncoding::Named);
     assert_eq!(parameters.section_references, ["*V:Common#"]);
@@ -1492,7 +1492,7 @@ fn get_function_resolves_scoped_schema_and_preserves_examples() -> Result<()> {
     assert_eq!(definition.cardinality, "MULTIPLE");
     assert_eq!(
         schema.examples[0].script,
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|"
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL"
     );
     Ok(())
 }
@@ -1574,7 +1574,7 @@ fn examples_match_stored_function_key_case_insensitively() -> Result<()> {
 #[test]
 fn empty_device_scope_is_invalid_input() -> Result<()> {
     let engine = fixture();
-    let line = "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|";
+    let line = "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL";
     for scope in [None, Some("WIFI_TEST")] {
         assert_eq!(
             engine.validate_line(line, scope)?.status,
@@ -1702,15 +1702,25 @@ fn wifi_request() -> ComposeRequest {
 }
 
 #[test]
-fn validate_line_checks_eight_fields_without_losing_trailing_empty_field() -> Result<()> {
-    let report = fixture().validate_line(
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|NEXT|FAIL|",
-        None,
-    )?;
-    assert_eq!(report.status, ValidationStatus::Valid);
-    assert_eq!(report.segments.len(), 8);
-    assert_eq!(report.segments[7], "");
-    assert!(report.diagnostics.is_empty());
+fn validate_line_rejects_an_invalid_error_code_without_losing_the_field() -> Result<()> {
+    let engine = fixture();
+    for prefix in [
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=5dB|20000|NEXT|FAIL",
+        "MACRO|TX_MULTI_VERIFICATION|NULL|NULL|20000|NEXT|FAIL",
+    ] {
+        for error_code in ["", "ERRCODE:  ", "errcode:E1", "ErrorCode:E1", "E1"] {
+            let line = format!("{prefix}|{error_code}");
+            let report = engine.validate_line(&line, None)?;
+            assert_eq!(report.status, ValidationStatus::Invalid, "{line:?}");
+            assert_eq!(report.segments.len(), 8);
+            assert_eq!(report.segments[7], error_code);
+            assert!(
+                report.diagnostics.iter().any(|issue| {
+                    issue.field == "error_code" && issue.code == "error_code_format"
+                })
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1719,7 +1729,7 @@ fn validate_line_reports_trailing_line_break_without_invalid_timeout() -> Result
     let engine = fixture();
     for row in [
         "SSH|OPEN|dut@x|NULL|500|NEXT|FAIL",
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL",
     ] {
         for suffix in ["\r", "\r\n", "\n"] {
             let line = format!("{row}{suffix}");
@@ -1774,10 +1784,10 @@ fn validate_line_accepts_seven_and_eight_fields_without_warning() -> Result<()> 
     for line in [
         "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL",
         "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL|ERRCODE:E1",
-        "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL|",
+        "SSH|OPEN|DUT@ls|root#|1000|NEXT|FAIL|ErrCode:E1",
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL",
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|ERRCODE:E1",
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|ErrCODE:E1",
     ] {
         let report = fixture().validate_line(line, None)?;
         assert_eq!(
@@ -1829,9 +1839,9 @@ fn compose_writes_seven_fields_or_eight_with_an_error_code() -> Result<()> {
     ] {
         for (error_code, expected) in [
             (None, prefix.to_string()),
-            (Some(""), prefix.to_string()),
-            (Some("  "), prefix.to_string()),
             (Some("ERRCODE:E1"), format!("{prefix}|ERRCODE:E1")),
+            (Some("ErrCode:E1"), format!("{prefix}|ErrCode:E1")),
+            (Some("ErrCODE:E1"), format!("{prefix}|ErrCODE:E1")),
         ] {
             let mut request = base.clone();
             request.error_code = error_code.map(str::to_string);
@@ -1842,6 +1852,19 @@ fn compose_writes_seven_fields_or_eight_with_an_error_code() -> Result<()> {
             assert_eq!(report.status, ValidationStatus::Valid, "{expected}");
             assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         }
+        for error_code in ["", "  ", "ERRCODE:  ", "errcode:E1", "ErrorCode:E1", "E1"] {
+            let mut request = base.clone();
+            request.error_code = Some(error_code.into());
+            let Err(script_audit_mcp::Error::Validation(issues)) = engine.compose_line(request)
+            else {
+                panic!("composition must reject invalid error code {error_code:?}");
+            };
+            assert!(
+                issues.iter().any(|issue| {
+                    issue.field == "error_code" && issue.code == "error_code_format"
+                })
+            );
+        }
     }
     Ok(())
 }
@@ -1850,9 +1873,9 @@ fn compose_writes_seven_fields_or_eight_with_an_error_code() -> Result<()> {
 fn validate_line_reports_blank_convention_2_flow_targets_by_field() -> Result<()> {
     let engine = fixture();
     for (flow, expected) in [
-        ("|NEXT||", vec!["fail_path"]),
-        ("||FAIL|", vec!["pass_path"]),
-        ("|||", vec!["pass_path", "fail_path"]),
+        ("|NEXT|", vec!["fail_path"]),
+        ("||FAIL", vec!["pass_path"]),
+        ("||", vec!["pass_path", "fail_path"]),
     ] {
         let line = format!("DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15|NULL|100{flow}");
         let report = engine.validate_line(&line, None)?;
@@ -2021,7 +2044,7 @@ fn unknown_criteria_are_preserved_with_warnings() -> Result<()> {
 #[test]
 fn validate_line_rejects_malformed_references_in_unknown_criteria() -> Result<()> {
     let report = fixture().validate_line(
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|EXTRA=*V:Unclosed|10|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|EXTRA=*V:Unclosed|10|NEXT|FAIL",
         None,
     )?;
     assert_eq!(report.status, ValidationStatus::Invalid);
@@ -2101,7 +2124,7 @@ fn validate_line_preserves_references_in_unknown_criteria_lists() -> Result<()> 
     let engine = fixture();
     for value in ["1,*I:Limit", "*V:Outer-*V:Left,Right##,*I:Limit"] {
         let line =
-            format!("DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|EXTRA={value}|10|NEXT|FAIL|");
+            format!("DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|EXTRA={value}|10|NEXT|FAIL");
         let report = engine.validate_line(&line, None)?;
         assert_eq!(
             report.status,
@@ -2138,7 +2161,7 @@ fn compose_line_rejects_references_spanning_unknown_criteria_array_items() {
 #[test]
 fn validate_line_accepts_comma_inside_unknown_criterion_reference() -> Result<()> {
     let report = fixture().validate_line(
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|EXTRA=*V:A,B#|10|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|EXTRA=*V:A,B#|10|NEXT|FAIL",
         None,
     )?;
     assert_eq!(report.status, ValidationStatus::Valid);
@@ -2154,10 +2177,10 @@ fn validate_line_accepts_comma_inside_unknown_criterion_reference() -> Result<()
 #[test]
 fn validation_rejects_duplicate_keys_unknown_functions_and_wrong_width() -> Result<()> {
     for line in [
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15&ANT=2|NULL|20000|NEXT|FAIL|",
-        "DLLWIFI_TEST|UNKNOWN|ANT=15|NULL|20000|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15&ANT=2|NULL|20000|NEXT|FAIL",
+        "DLLWIFI_TEST|UNKNOWN|ANT=15|NULL|20000|NEXT|FAIL",
         "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15|NULL|20000",
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,,2|NULL|20000|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,,2|NULL|20000|NEXT|FAIL",
     ] {
         assert_eq!(
             fixture().validate_line(line, None)?.status,
@@ -2192,7 +2215,7 @@ fn unsupported_patterns_and_orphans_are_incomplete_not_valid() -> Result<()> {
         assert_eq!(
             engine
                 .validate_line(
-                    "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|",
+                    "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL",
                     None
                 )?
                 .status,
@@ -2201,7 +2224,7 @@ fn unsupported_patterns_and_orphans_are_incomplete_not_valid() -> Result<()> {
         assert_eq!(
             engine
                 .validate_line(
-                    "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=bad|0|NEXT|FAIL|",
+                    "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=bad|0|NEXT|FAIL",
                     None
                 )?
                 .status,
@@ -2229,7 +2252,7 @@ fn line_grammar_diagnostics_follow_fixed_field_errors() -> Result<()> {
             .collect::<Vec<_>>()
     };
     assert_eq!(codes(&issues), ["invalid_timeout", "unsupported_grammar"]);
-    let report = engine.validate_line("DLLWIFI_TEST|UNAUDITED||NULL|0|NEXT|FAIL|", None)?;
+    let report = engine.validate_line("DLLWIFI_TEST|UNAUDITED||NULL|0|NEXT|FAIL", None)?;
     assert_eq!(report.status, ValidationStatus::Invalid);
     assert_eq!(codes(&report.diagnostics), codes(&issues));
     Ok(())
@@ -2495,7 +2518,7 @@ fn bundle_references_are_preserved_in_line_tools() -> Result<()> {
             ValidationStatus::Invalid,
         ),
         (
-            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=*V:#|20000|NEXT|FAIL|",
+            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=*V:#|20000|NEXT|FAIL",
             ValidationStatus::Invalid,
         ),
     ] {
@@ -2534,7 +2557,7 @@ fn whole_section_references_compose_and_validate() -> Result<()> {
             .any(|issue| issue.code == "section_reference_unresolved")
     );
     let report = fixture().validate_line(
-        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|*V:Setting#&*V:*V:Macro-Param_BAND#_SET#&ANT=15,2|POWER=5dB|20000|NEXT|FAIL|",
+        "DLLWIFI_TEST|TX_MULTI_VERIFICATION|*V:Setting#&*V:*V:Macro-Param_BAND#_SET#&ANT=15,2|POWER=5dB|20000|NEXT|FAIL",
         None,
     )?;
     assert_eq!(
@@ -2586,19 +2609,19 @@ fn embedded_references_keep_literal_pattern_checks() -> Result<()> {
             ValidationStatus::Incomplete,
         ),
         (
-            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=*V:Lim-P#dB|20000|NEXT|FAIL|",
+            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=*V:Lim-P#dB|20000|NEXT|FAIL",
             ValidationStatus::Valid,
         ),
         (
-            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=*V:Lim-P#mV|20000|NEXT|FAIL|",
+            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|POWER=*V:Lim-P#mV|20000|NEXT|FAIL",
             ValidationStatus::Incomplete,
         ),
         (
-            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,*V:Ant-Extra#|POWER=5dB|20000|NEXT|FAIL|",
+            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,*V:Ant-Extra#|POWER=5dB|20000|NEXT|FAIL",
             ValidationStatus::Valid,
         ),
         (
-            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=999,*V:Ant-Extra#|POWER=5dB|20000|NEXT|FAIL|",
+            "DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=999,*V:Ant-Extra#|POWER=5dB|20000|NEXT|FAIL",
             ValidationStatus::Invalid,
         ),
     ] {
@@ -2931,13 +2954,13 @@ async fn mcp_tools_declare_titles_and_object_output_schemas_their_results_satisf
         (
             "autofix_line",
             server
-                .autofix_line(args(json!({"line": "WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|"}))?)
+                .autofix_line(args(json!({"line": "WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL"}))?)
                 .await,
         ),
         (
             "autofix_ini_bundle",
             server
-                .autofix_ini_bundle(args(bundle_arguments("[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nSTEP=\"WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|\"\n"))?)
+                .autofix_ini_bundle(args(bundle_arguments("[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nSTEP=\"WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL\"\n"))?)
                 .await,
         ),
     ];
@@ -3254,7 +3277,7 @@ async fn mcp_autofix_bundle_previews_only_script_rows() -> Result<()> {
     let source = concat!(
         "; WIFI_TEST| unchanged\r\n",
         "[TEST FLOW:Normal]\r\nRUN=\"RUN\"\r\n[RUN]\r\n",
-        "STEP=\"WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|\"\r\n"
+        "STEP=\"WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL\"\r\n"
     );
     let result = session
         .call_tool(
@@ -3274,8 +3297,8 @@ async fn mcp_autofix_bundle_previews_only_script_rows() -> Result<()> {
     assert_eq!(result["changes"][0]["line"], 5);
     assert!(result["validation"]["status"].is_string());
 
-    let main = "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nSTEP=\"WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|\"";
-    let macros = "[MACRO_X]\r\nSTEP = \"WIFI_TEST#PROXY|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|\"\r\n";
+    let main = "[TEST FLOW:Normal]\nRUN=\"RUN\"\n[RUN]\nSTEP=\"WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL\"";
+    let macros = "[MACRO_X]\r\nSTEP = \"WIFI_TEST#PROXY|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL\"\r\n";
     let result = session
         .call_tool(
             "autofix_ini_bundle",
@@ -3348,7 +3371,7 @@ async fn mcp_autofix_line_previews_unambiguous_dll_device() -> Result<()> {
     use serde_json::json;
 
     let mut session = McpSession::start().await?;
-    let line = "WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|";
+    let line = "WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL";
     let result = session
         .call_tool("autofix_line", json!({"line": line}))
         .await?;
@@ -3379,7 +3402,7 @@ async fn mcp_autofix_line_previews_unambiguous_dll_device() -> Result<()> {
 
     for wrong_width in [
         "WIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000".to_string(),
-        format!("{line}E001|description"),
+        format!("{line}|ERRCODE:E001|description"),
     ] {
         let result = session
             .call_tool("autofix_line", json!({"line": wrong_width}))
@@ -4020,7 +4043,7 @@ async fn mcp_protocol_advertises_and_dispatches_tools() -> Result<()> {
             ("list_functions", json!({"device_name":"SSH"})),
             ("get_function", json!({"device_name":"DLLWIFI_TEST","function_name":"TX_MULTI_VERIFICATION"})),
             ("compose_line", serde_json::to_value(wifi_request()).map_err(|error| script_audit_mcp::Error::Knowledge(error.to_string()))?),
-            ("validate_line", json!({"line":"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL|","include_fields":true})),
+            ("validate_line", json!({"line":"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|20000|NEXT|FAIL","include_fields":true})),
         ].into_iter().enumerate() {
             let request_id = index + 3;
             send(&mut output, json!({"jsonrpc":"2.0","id":request_id,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await?;
@@ -4643,7 +4666,7 @@ async fn compose_draft_approval_preserves_claim_text_identity_and_states() -> Re
 #[cfg(feature = "mcp")]
 fn procedure_pack(id: &str, device: &str, function: &str) -> serde_json::Value {
     let text = format!(
-        "[{{{{section}}}}]\nMEASURE=\"{device}|{function}|{{{{parameters}}}}|{{{{criteria}}}}|*V:STATION-Timeout#|NEXT|FAIL|\"\n"
+        "[{{{{section}}}}]\nMEASURE=\"{device}|{function}|{{{{parameters}}}}|{{{{criteria}}}}|*V:STATION-Timeout#|NEXT|FAIL\"\n"
     );
     serde_json::json!({"requirement_id":id,"template_pack":{
         "id":format!("synthetic-{id}"),"version":"1",
@@ -5665,9 +5688,9 @@ async fn compose_bluetooth_retains_wifi_and_sourced_limits_in_successful_lifecyc
     );
     let main = report["draft_files"][0]["text"].as_str().unwrap_or("");
     let definitions = report["draft_files"][5]["text"].as_str().unwrap_or("");
-    assert!(main.contains("DLLIOT|DUT_INSERT|TECH=BT&DUT_NAME=fixture&DUT_CASE=fixture|NULL|*V:STATION-Timeout#|NEXT|FAIL|"));
+    assert!(main.contains("DLLIOT|DUT_INSERT|TECH=BT&DUT_NAME=fixture&DUT_CASE=fixture|NULL|*V:STATION-Timeout#|NEXT|FAIL\""));
     for (index, frequency) in [(6, 2404), (7, 2480)] {
-        assert!(main.contains(&format!("DLLIOT|TX_MULTI_VERIFY|ANT=1&FREQ={frequency}&TX_TARGET_POWER=*V:BT_DRAFT_{index}-TARGET#|POWER=*V:BT_DRAFT_{index}-POWER#&FREQ_ERROR_KHZ=*V:BT_DRAFT_{index}-OFFSET#|*V:STATION-Timeout#|NEXT|FAIL|")), "{main}");
+        assert!(main.contains(&format!("DLLIOT|TX_MULTI_VERIFY|ANT=1&FREQ={frequency}&TX_TARGET_POWER=*V:BT_DRAFT_{index}-TARGET#|POWER=*V:BT_DRAFT_{index}-POWER#&FREQ_ERROR_KHZ=*V:BT_DRAFT_{index}-OFFSET#|*V:STATION-Timeout#|NEXT|FAIL\"")), "{main}");
         assert!(
             definitions.contains(&format!(
                 "[BT_DRAFT_{index}]\nTARGET=20\nPOWER=-3~1\nOFFSET=-150~150\n"
@@ -5676,7 +5699,7 @@ async fn compose_bluetooth_retains_wifi_and_sourced_limits_in_successful_lifecyc
         );
     }
     for (index, frequency) in [(9, 2404), (10, 2480)] {
-        assert!(main.contains(&format!("DLLIOT|RX_VERIFY_PER|ANT=1&FREQ={frequency}&RX_TARGET_POWER=*V:BT_DRAFT_{index}-INPUT#&FRAME_COUNT=500|PER=*V:BT_DRAFT_{index}-PER#|*V:STATION-Timeout#|NEXT|FAIL|")), "{main}");
+        assert!(main.contains(&format!("DLLIOT|RX_VERIFY_PER|ANT=1&FREQ={frequency}&RX_TARGET_POWER=*V:BT_DRAFT_{index}-INPUT#&FRAME_COUNT=500|PER=*V:BT_DRAFT_{index}-PER#|*V:STATION-Timeout#|NEXT|FAIL\"")), "{main}");
         assert!(
             definitions.contains(&format!("[BT_DRAFT_{index}]\nINPUT=-87\nPER=<30.8%\n")),
             "{definitions}"
@@ -5737,8 +5760,8 @@ async fn compose_bluetooth_revalidation_rejects_changed_limits_frequencies_and_o
         (0, "TECH=BT&DUT_NAME", "TECH=ZIGBEE&DUT_NAME", 6),
         (
             0,
-            "DUT_CASE=fixture|NULL|*V:STATION-Timeout#|NEXT|FAIL|",
-            "DUT_CASE=fixture|NULL|*V:STATION-Timeout#|NEXT|NEXT|",
+            "DUT_CASE=fixture|NULL|*V:STATION-Timeout#|NEXT|FAIL\"",
+            "DUT_CASE=fixture|NULL|*V:STATION-Timeout#|NEXT|NEXT\"",
             6,
         ),
     ] {
@@ -5974,7 +5997,7 @@ async fn compose_bluetooth_direct_macro_preserves_arguments_and_failure_returns(
     arguments["procedure_templates"][5] = procedure_pack("BT-TX-2404", "MACRO", "BT_TX_BODY");
     arguments["comparison"]["bundle"]["files"][1]["text"] = concat!(
         "; SYNTHETIC FIXTURE ONLY\n; reviewed macro retained\n[BT_TX_BODY]\n",
-        "TX=\"DLLIOT|TX_MULTI_VERIFY|ANT=*V:Macro-Param_ANT#&FREQ=*V:Macro-Param_FREQ#&TX_TARGET_POWER=*V:Macro-Param_TX_TARGET_POWER#|POWER=*V:Macro-Criteria_POWER#&FREQ_ERROR_KHZ=*V:Macro-Criteria_FREQ_ERROR_KHZ#|*V:STATION-Timeout#|PASS|FAIL|\"\n"
+        "TX=\"DLLIOT|TX_MULTI_VERIFY|ANT=*V:Macro-Param_ANT#&FREQ=*V:Macro-Param_FREQ#&TX_TARGET_POWER=*V:Macro-Param_TX_TARGET_POWER#|POWER=*V:Macro-Criteria_POWER#&FREQ_ERROR_KHZ=*V:Macro-Criteria_FREQ_ERROR_KHZ#|*V:STATION-Timeout#|PASS|FAIL\"\n"
     ).into();
     let arguments = bind_composition_review(arguments).await?;
     let report =
@@ -5994,7 +6017,7 @@ async fn compose_bluetooth_direct_macro_preserves_arguments_and_failure_returns(
         ["text"]
         .as_str()
         .unwrap_or("")
-        .replace("|PASS|FAIL|", "|PASS|PASS|")
+        .replace("|PASS|FAIL\"", "|PASS|PASS\"")
         .into();
     let report = compose_report_with_snapshot(
         bind_composition_review(failed).await?,
@@ -6147,8 +6170,8 @@ async fn compose_bluetooth_tagged_save_cleanup_revalidate_without_weakening_setu
     for (before, after, requirement) in [
         ("TECH=BT&DUT_NAME", "TECH=ZIGBEE&DUT_NAME", 6),
         (
-            "fixture@save|NULL|*V:STATION-Timeout#|NEXT|FAIL|",
-            "fixture@save|NULL|*V:STATION-Timeout#|NEXT|NEXT|",
+            "fixture@save|NULL|*V:STATION-Timeout#|NEXT|FAIL\"",
+            "fixture@save|NULL|*V:STATION-Timeout#|NEXT|NEXT\"",
             5,
         ),
     ] {
@@ -6187,10 +6210,10 @@ async fn compose_wifi_lifecycle_follows_successful_dependencies_not_plan_list_or
         )),
         "{main}"
     );
-    assert!(main.contains("BRCM_RSSI_CALIBRATION|BAND=6G&ANT=1,2,4,8&STANDARD=11AX&BW=160|NULL|*V:STATION-Timeout#|NEXT|FAIL|"));
-    assert!(main.contains("SSH|OPEN|fixture@fixture-host|NULL|*V:STATION-Timeout#|NEXT|FAIL|"));
-    assert!(main.contains("SSH|SENDSTR|fixture@save|NULL|*V:STATION-Timeout#|NEXT|FAIL|"));
-    assert!(main.contains("SSH|CLOSE|fixture@close|NULL|*V:STATION-Timeout#|NEXT|FAIL|"));
+    assert!(main.contains("BRCM_RSSI_CALIBRATION|BAND=6G&ANT=1,2,4,8&STANDARD=11AX&BW=160|NULL|*V:STATION-Timeout#|NEXT|FAIL\""));
+    assert!(main.contains("SSH|OPEN|fixture@fixture-host|NULL|*V:STATION-Timeout#|NEXT|FAIL\""));
+    assert!(main.contains("SSH|SENDSTR|fixture@save|NULL|*V:STATION-Timeout#|NEXT|FAIL\""));
+    assert!(main.contains("SSH|CLOSE|fixture@close|NULL|*V:STATION-Timeout#|NEXT|FAIL\""));
     assert_eq!(
         report["comparison"]["validation"]["status"], "valid",
         "{report}"
@@ -6265,8 +6288,8 @@ async fn compose_wifi_revalidation_rejects_independent_limit_and_order_mutations
         (0, "STANDARD=11AX&BW=160", "STANDARD=11AX&BW=320", 1),
         (
             0,
-            "fixture@fixture-host|NULL|*V:STATION-Timeout#|NEXT|FAIL|",
-            "fixture@fixture-host|NULL|*V:STATION-Timeout#|NEXT|NEXT|",
+            "fixture@fixture-host|NULL|*V:STATION-Timeout#|NEXT|FAIL\"",
+            "fixture@fixture-host|NULL|*V:STATION-Timeout#|NEXT|NEXT\"",
             0,
         ),
     ] {
@@ -6440,7 +6463,7 @@ async fn compose_wifi_uses_supplied_direct_macro_contract_and_success_returns() 
     arguments["procedure_templates"][1] = procedure_pack("CAL", "MACRO", "CAL_BODY");
     arguments["comparison"]["bundle"]["files"][1]["text"] = concat!(
         "; SYNTHETIC FIXTURE ONLY\n; unchanged macro evidence\n[CAL_BODY]\n",
-        "CAL=\"DLLWIFI_TEST|BRCM_RSSI_CALIBRATION|BAND=*V:Macro-Param_BAND#&ANT=*V:Macro-Param_ANT#&STANDARD=*V:Macro-Param_STANDARD#&BW=*V:Macro-Param_BW#|NULL|*V:STATION-Timeout#|PASS|FAIL|\"\n"
+        "CAL=\"DLLWIFI_TEST|BRCM_RSSI_CALIBRATION|BAND=*V:Macro-Param_BAND#&ANT=*V:Macro-Param_ANT#&STANDARD=*V:Macro-Param_STANDARD#&BW=*V:Macro-Param_BW#|NULL|*V:STATION-Timeout#|PASS|FAIL\"\n"
     ).into();
     let report = compose_report_with_snapshot(
         bind_composition_review(arguments.clone()).await?,
@@ -6453,13 +6476,13 @@ async fn compose_wifi_uses_supplied_direct_macro_contract_and_success_returns() 
         report["draft_files"][1],
         arguments["comparison"]["bundle"]["files"][1]
     );
-    assert!(report["draft_files"][0]["text"].as_str().unwrap_or("").contains("MACRO|CAL_BODY|BAND=6G&ANT=1,2,4,8&STANDARD=11AX&BW=160|NULL|*V:STATION-Timeout#|NEXT|FAIL|"));
+    assert!(report["draft_files"][0]["text"].as_str().unwrap_or("").contains("MACRO|CAL_BODY|BAND=6G&ANT=1,2,4,8&STANDARD=11AX&BW=160|NULL|*V:STATION-Timeout#|NEXT|FAIL\""));
     let mut failed = arguments.clone();
     failed["comparison"]["bundle"]["files"][1]["text"] = failed["comparison"]["bundle"]["files"][1]
         ["text"]
         .as_str()
         .unwrap_or("")
-        .replace("|PASS|FAIL|", "|PASS|PASS|")
+        .replace("|PASS|FAIL\"", "|PASS|PASS\"")
         .into();
     let failed = compose_report_with_snapshot(
         bind_composition_review(failed).await?,
@@ -6482,8 +6505,8 @@ async fn compose_rx_uses_reviewed_limits_and_retains_tx() -> Result<()> {
         .push(rx);
     let pack = serde_json::json!({
         "id":"synthetic-rx", "version":"1",
-        "source":{"name":"rx-source.ini","text":"[{{section}}]\nMEASURE=\"DLLWIFI_TEST|RX_VERIFY_PER|{{parameters}}|{{criteria}}|*V:STATION-Timeout#|NEXT|FAIL|\"\n"},
-        "corrected":{"name":"rx-reviewed.ini","text":"[{{section}}]\nMEASURE=\"DLLWIFI_TEST|RX_VERIFY_PER|{{parameters}}|{{criteria}}|*V:STATION-Timeout#|NEXT|FAIL|\"\n"},
+        "source":{"name":"rx-source.ini","text":"[{{section}}]\nMEASURE=\"DLLWIFI_TEST|RX_VERIFY_PER|{{parameters}}|{{criteria}}|*V:STATION-Timeout#|NEXT|FAIL\"\n"},
+        "corrected":{"name":"rx-reviewed.ini","text":"[{{section}}]\nMEASURE=\"DLLWIFI_TEST|RX_VERIFY_PER|{{parameters}}|{{criteria}}|*V:STATION-Timeout#|NEXT|FAIL\"\n"},
         "corrections":[], "approval":null
     });
     arguments["procedure_templates"] = serde_json::json!([
@@ -6651,7 +6674,7 @@ async fn compose_expands_reviewed_tx_with_independent_text_and_preservation_proo
     );
     assert!(main.contains(concat!(
         "[TX_DRAFT_0]\r\n",
-        "MEASURE=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|BAND=6G&ANT=1,2,4,8&STANDARD=11AG&FREQ=6115&BW=20&DATA_RATE=OFDM6&TX_TARGET_POWER=*V:TX_DRAFT_0-TARGET#&FRAME_COUNT=500|POWER=*V:TX_DRAFT_0-POWER#&EVM=*V:TX_DRAFT_0-EVM#|*V:STATION-Timeout#|NEXT|FAIL|\"\r\n"
+        "MEASURE=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|BAND=6G&ANT=1,2,4,8&STANDARD=11AG&FREQ=6115&BW=20&DATA_RATE=OFDM6&TX_TARGET_POWER=*V:TX_DRAFT_0-TARGET#&FRAME_COUNT=500|POWER=*V:TX_DRAFT_0-POWER#&EVM=*V:TX_DRAFT_0-EVM#|*V:STATION-Timeout#|NEXT|FAIL\"\r\n"
     )), "{main}");
     assert_eq!(
         report["draft_files"][5]["text"],
@@ -6685,6 +6708,43 @@ async fn compose_expands_reviewed_tx_with_independent_text_and_preservation_proo
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
+async fn compose_reviewed_tx_checks_optional_error_code() -> Result<()> {
+    let reviewed = reviewed_composition_arguments().await?;
+    for (suffix, accepted) in [
+        ("|ErrCODE:E1", true),
+        ("|", false),
+        ("|ErrorCode:E1", false),
+    ] {
+        let mut arguments = reviewed.clone();
+        let template = &mut arguments["template_pack"];
+        let text = template["corrected"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("|FAIL\"", &format!("|FAIL{suffix}\""));
+        template["source"]["text"] = text.clone().into();
+        template["corrected"]["text"] = text.into();
+        template["corrections"] = serde_json::json!([]);
+        let report = compose_report(bind_composition_review(arguments).await?).await?;
+        if accepted {
+            assert_eq!(report["comparison"]["mandatory"]["matched"], 1, "{report}");
+            let main = report["draft_files"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(main.contains(&format!("|FAIL{suffix}\"")), "{main}");
+        } else {
+            assert_eq!(report["diffs"], serde_json::json!([]), "{report}");
+            assert!(
+                report["blockers"]
+                    .to_string()
+                    .contains("reviewed TX template")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
 async fn compose_keeps_ambiguous_branch_corrections_blocked_even_with_fixture_approval()
 -> Result<()> {
     let mut arguments = reviewed_composition_arguments().await?;
@@ -6694,7 +6754,7 @@ async fn compose_keeps_ambiguous_branch_corrections_blocked_even_with_fixture_ap
         .replace("|NEXT|", "|SET_IPLAS_INFO|");
     arguments["template_pack"]["source"]["text"] = source.into();
     arguments["template_pack"]["corrections"] = serde_json::json!([
-        {"before":"|SET_IPLAS_INFO|FAIL|\n","after":"|SET_IPLAS_INFO|FAIL|\"\n","evidence":"Synthetic closing-quote evidence"},
+        {"before":"|SET_IPLAS_INFO|FAIL\n","after":"|SET_IPLAS_INFO|FAIL\"\n","evidence":"Synthetic closing-quote evidence"},
         {"before":"SET_IPLAS_INFO","after":"NEXT","evidence":"Ambiguous target: no operational authority"}
     ]);
     let arguments = bind_composition_review(arguments).await?;
@@ -6725,8 +6785,8 @@ async fn compose_preserves_requirement_order_and_unrelated_repeated_rows() -> Re
         serde_json::json!([arguments["comparison"]["plan"]["requirements"][0], second]);
     let unrelated = concat!(
         "[UNRELATED]\r\n; inactive alternate remains\r\n",
-        "SAME=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|QUIT|FAIL|\"\r\n",
-        "SAME=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=2|NULL|1|QUIT|FAIL|\"\r\n"
+        "SAME=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|QUIT|FAIL\"\r\n",
+        "SAME=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=2|NULL|1|QUIT|FAIL\"\r\n"
     );
     arguments["comparison"]["bundle"]["files"][0]["text"] = format!(
         "{}{unrelated}",
@@ -6997,7 +7057,7 @@ async fn compose_literal_credentials_preserve_hashes_and_invalid_precedence() ->
                 .replace("synthetic-secret", credential)
                 .into();
         if credential != "256" {
-            arguments["comparison"]["bundle"]["files"][0]["text"] = format!("{}[BROKEN]\nBAD=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|SET_IPLAS_INFO|FAIL|\"\n",
+            arguments["comparison"]["bundle"]["files"][0]["text"] = format!("{}[BROKEN]\nBAD=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|SET_IPLAS_INFO|FAIL\"\n",
                 arguments["comparison"]["bundle"]["files"][0]["text"].as_str().unwrap_or("")).into();
         }
         let preview = compose_report(arguments.clone()).await?;
@@ -7101,7 +7161,7 @@ async fn compose_review_preserves_typed_reports_and_literal_marker_credentials()
                 .unwrap_or("")
                 .replace("synthetic-secret", credential)
                 .into();
-        arguments["comparison"]["bundle"]["files"][0]["text"] = format!("{}; Password={credential}\r\n[BROKEN]\nBAD=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|SET_IPLAS_INFO|FAIL|\"\n", arguments["comparison"]["bundle"]["files"][0]["text"].as_str().unwrap_or("")).into();
+        arguments["comparison"]["bundle"]["files"][0]["text"] = format!("{}; Password={credential}\r\n[BROKEN]\nBAD=\"DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=1|NULL|1|SET_IPLAS_INFO|FAIL\"\n", arguments["comparison"]["bundle"]["files"][0]["text"].as_str().unwrap_or("")).into();
         let report = compose_report(bind_composition_review(arguments).await?).await?;
         assert!(
             report["diffs"]
@@ -7145,7 +7205,7 @@ async fn compose_review_expanded_row_budget_preserves_available_base() -> Result
     main.push_str("[HOLD]\n");
     for index in 0..128 {
         main.push_str(&format!(
-            "KEEP{index}=\"VOID|VOID|NULL|NULL|1|NEXT|FAIL|\"\n"
+            "KEEP{index}=\"VOID|VOID|NULL|NULL|1|NEXT|FAIL\"\n"
         ));
     }
     arguments["comparison"]["bundle"]["files"][0]["text"] = main.into();
@@ -12153,7 +12213,12 @@ async fn bundle_dialect_preserves_rows_and_reports_compatibility() -> Result<()>
             None,
         ),
         (
-            "DLLOSP#PROXY|FUNC|NULL|NULL|0|QUIT|FAIL|ErrorCode:opaque",
+            "DLLOSP#PROXY|FUNC|NULL|NULL|0|QUIT|FAIL|ErrCode:opaque",
+            "valid",
+            None,
+        ),
+        (
+            "DLLQSPR|FUNC|NULL|NULL|100|QUIT|FAIL|ErrCODE:alias: with spaces",
             "valid",
             None,
         ),
@@ -12162,7 +12227,26 @@ async fn bundle_dialect_preserves_rows_and_reports_compatibility() -> Result<()>
             "valid",
             None,
         ),
-        ("DLLQSPR|FUNC|NULL|NULL|100|QUIT|FAIL|", "valid", None),
+        (
+            "DLLQSPR|FUNC|NULL|NULL|100|QUIT|FAIL|ErrorCode:opaque",
+            "invalid",
+            Some("ERROR_CODE_FORMAT"),
+        ),
+        (
+            "DLLQSPR|FUNC|NULL|NULL|100|QUIT|FAIL|errcode:opaque",
+            "invalid",
+            Some("ERROR_CODE_FORMAT"),
+        ),
+        (
+            "DLLQSPR|FUNC|NULL|NULL|100|QUIT|FAIL|ERRCODE:   ",
+            "invalid",
+            Some("ERROR_CODE_FORMAT"),
+        ),
+        (
+            "DLLQSPR|FUNC|NULL|NULL|100|QUIT|FAIL|",
+            "invalid",
+            Some("ERROR_CODE_FORMAT"),
+        ),
         (
             "DLLQSPR|FUNC|NULL|NULL|1",
             "invalid",
@@ -12809,11 +12893,11 @@ fn review_regression_known_errors_outrank_unresolved_schema() -> Result<()> {
         ("20000", "", "FAIL", ValidationStatus::Invalid),
     ] {
         let line =
-            format!("DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|{timeout}|{pass}|{fail}|");
+            format!("DLLWIFI_TEST|TX_MULTI_VERIFICATION|ANT=15,2|NULL|{timeout}|{pass}|{fail}");
         assert_eq!(engine.validate_line(&line, None)?.status, expected);
     }
     for parameters in ["ANT=15&ANT=2", "ANT", "ANT="] {
-        let line = format!("DLLWIFI_TEST|TX_MULTI_VERIFICATION|{parameters}|NULL|20000|NEXT|FAIL|");
+        let line = format!("DLLWIFI_TEST|TX_MULTI_VERIFICATION|{parameters}|NULL|20000|NEXT|FAIL");
         assert_eq!(
             engine.validate_line(&line, None)?.status,
             ValidationStatus::Invalid

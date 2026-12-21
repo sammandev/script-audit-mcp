@@ -18,7 +18,8 @@ Every line has seven fields, or eight with an error code:
 - `FUNCTION` is the Function name on that Script device.
 - `PARAMETER` and `CRITERIA` follow the Function's Grammar profile (below).
 - `TIMEOUT` is an explicit positive integer in milliseconds. `compose_line` never fills a default.
-- `PASS_PATH` and `FAIL_PATH` are required and nonempty for every Function. `ERROR_CODE` is an optional opaque token. `compose_line` emits seven fields without one and eight with one.
+- `PASS_PATH` and `FAIL_PATH` are required and nonempty for every Function.
+- `ERROR_CODE` is optional. If supplied, use `ErrCode:<value>`, `ErrCODE:<value>`, or `ERRCODE:<value>` with an exact key and a nonblank value. `compose_line` preserves the supplied spelling. Omit the field, not just its value, to emit a seven-field line.
 - Any other width, including five and nine fields, is a `field_count` error in `validate_line`.
 - A Function's convention selects only how `PARAMETER` and `CRITERIA` are encoded: convention 1 is Raw, convention 2 is Named.
 - `|`, CR, and LF are forbidden inside every field. There is no escaping scheme.

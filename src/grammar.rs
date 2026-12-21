@@ -532,6 +532,14 @@ fn parsed_value(raw: &str, field: Option<&Field>) -> Value {
     }
 }
 
+pub(crate) const ERROR_CODE_FORMAT_MESSAGE: &str = "Optional error code must use ErrCode:<value>, ErrCODE:<value>, or ERRCODE:<value> with a nonempty value.";
+
+pub(crate) fn is_valid_error_code(code: &str) -> bool {
+    code.split_once(':').is_some_and(|(key, value)| {
+        matches!(key, "ErrCode" | "ErrCODE" | "ERRCODE") && !value.trim().is_empty()
+    })
+}
+
 pub(crate) fn fixed_issues(
     request: &ComposeRequest,
     convention: Option<i64>,
@@ -567,6 +575,16 @@ pub(crate) fn fixed_issues(
                 Severity::Error,
             ));
         }
+    }
+    if let Some(code) = request.error_code.as_deref()
+        && !is_valid_error_code(code)
+    {
+        issues.push(diagnostic(
+            "error_code",
+            "error_code_format",
+            ERROR_CODE_FORMAT_MESSAGE,
+            Severity::Error,
+        ));
     }
     match convention {
         Some(1 | 2) => {
@@ -715,9 +733,7 @@ pub(crate) fn compose(
     ];
     segments.push(request.pass_path.clone().unwrap_or_default());
     segments.push(request.fail_path.clone().unwrap_or_default());
-    if let Some(error_code) = &request.error_code
-        && !error_code.trim().is_empty()
-    {
+    if let Some(error_code) = &request.error_code {
         segments.push(error_code.clone());
     }
     Ok(ComposeResult {

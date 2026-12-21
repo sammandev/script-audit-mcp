@@ -10,7 +10,7 @@ Test Scripts INI files together define a test station's flow. The tools take the
 - File names are unique case-insensitively and use only ASCII letters, digits, `_`, `-`, or `.`.
 - `selected_flow` names the flow to analyse, such as `[TEST FLOW:Normal]`.
 
-Each row is `LABEL = "DEVICE|FUNCTION|PARAMETER|CRITERIA|TIMEOUT|PASS|FAIL|ERROR_CODE"`. The quoted value is a Script line. See `docs://script-grammar`.
+Each executable row is `LABEL = "DEVICE|FUNCTION|PARAMETER|CRITERIA|TIMEOUT|PASS|FAIL[|ERROR_CODE]"`. The quoted value is a Script line; brackets mark the optional suffix and are not written. See `docs://script-grammar`.
 
 Call `validate_ini_bundle` with `files`, `selected_flow`, and `dialect`. Use `autofix_ini_bundle` to preview supported corrections without changing the original files. A standalone `validate_line` result cannot verify the selected flow or resolve its references.
 
@@ -21,7 +21,7 @@ The project-neutral strict dialect, and the only one `compose_ini_bundle` suppor
 - Seven core fields plus an optional eighth error code. Fields beyond the eighth are an error.
 - Timeout is decimal digits (zero allowed) or `NULL`. This is looser than `compose_line`, which needs a positive integer.
 - Pass and fail targets are a label in the same section or an uppercase control token: `NEXT`, `QUIT`, `FAIL`, `PASS`, or `END`. Mixed-case tokens are an error.
-- A nonempty error code must be `ERRCODE:<token>` or `ErrorCode:<token>` (case-insensitive). Its meaning stays opaque.
+- If present, the eighth field must be `ErrCode:<value>`, `ErrCODE:<value>`, or `ERRCODE:<value>`, with an exact key and a nonblank value. Its meaning stays opaque. Omit the trailing pipe when no error code is supplied.
 - Dispatch suffixes `#QUICK` and `#PROXY` are known. Others are preserved and unchecked.
 - Embedded double quotes inside the outer quotes are literal payload bytes. A missing closing quote is invalid.
 

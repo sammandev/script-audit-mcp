@@ -726,7 +726,8 @@ fn validate_rows(
                     Some(&row.label_raw),
                 )
             };
-            if row.raw_value.split('|').count() > 8 {
+            let field_count = row.raw_value.split('|').count();
+            if field_count > 8 {
                 let mut issue = located(
                     "structure",
                     "FUNCTION_EXTRA_FIELDS",
@@ -752,14 +753,21 @@ fn validate_rows(
                     .field("timeout", None),
                 );
             }
-            if let Some(code) = &row.error_code {
-                let valid = code.split_once(':').is_some_and(|(prefix, value)| {
-                    (prefix.eq_ignore_ascii_case("ERRCODE")
-                        || prefix.eq_ignore_ascii_case("ErrorCode"))
-                        && !value.trim().is_empty()
-                });
-                if !valid {
-                    diagnostics.push(located("structure", "ERROR_CODE_FORMAT", "Optional error code must use ERRCODE:<opaque token> or ErrorCode:<opaque token>.").field("error_code", None));
+            let error_code = if field_count == 8 {
+                row.raw_value.split('|').nth(7)
+            } else {
+                row.error_code.as_deref()
+            };
+            if let Some(code) = error_code {
+                if !crate::grammar::is_valid_error_code(code) {
+                    diagnostics.push(
+                        located(
+                            "structure",
+                            "ERROR_CODE_FORMAT",
+                            crate::grammar::ERROR_CODE_FORMAT_MESSAGE,
+                        )
+                        .field("error_code", None),
+                    );
                 } else {
                     let mut warning = located("structure", "ERROR_CODE_OPAQUE", "Error code is preserved; its runtime meaning is not defined by the catalog.").field("error_code", None);
                     warning.severity = "warning";

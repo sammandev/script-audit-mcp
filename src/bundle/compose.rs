@@ -713,7 +713,7 @@ fn procedure_shape(text: &str, device: &str, function: &str, allow_macro: bool) 
         return false;
     };
     let fields: Vec<_> = row.split('|').collect();
-    fields.len() == 8
+    crate::is_supported_line_width(fields.len())
         && ((fields[0] == device && fields[1] == function)
             || allow_macro
                 && fields[0] == "MACRO"
@@ -725,7 +725,10 @@ fn procedure_shape(text: &str, device: &str, function: &str, allow_macro: bool) 
         && fields[3] == "{{criteria}}"
         && !fields[4].is_empty()
         && !fields[4].contains(['"', '{', '}'])
-        && fields[5..] == ["NEXT", "FAIL", ""]
+        && fields[5..7] == ["NEXT", "FAIL"]
+        && fields.get(7).is_none_or(|code| {
+            !code.contains(['"', '{', '}']) && crate::grammar::is_valid_error_code(code)
+        })
 }
 
 fn supplied_macro(text: &str, files: &[BundleFile]) -> bool {
